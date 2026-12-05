@@ -3,13 +3,14 @@
 //
 // Режимы:
 //   (без аргументов)            — мастер установки (GUI)
-//   --silent [--browser=chrome] — тихая установка и запуск браузера
+//   --silent [--browser=chrome] — тихая установка (адрес страницы расширений в буфер)
 //   --uninstall                 — удалить файлы и запись в «Установка и удаление программ»
 //   --detect                    — напечатать найденные браузеры (для тестов)
 //
-// Важно: Chrome/Edge НЕ позволяют ставить расширения в обход магазина.
-// Установщик раскладывает распакованное расширение по постоянному пути и ведёт
-// пользователя: страница расширений -> режим разработчика -> «Загрузить распакованное».
+// Почему нельзя «просто открыть chrome://extensions»: Chrome/Edge игнорируют
+// chrome://-адреса, переданные в командной строке (проверено: открывается newtab).
+// Поэтому установщик копирует адрес в буфер обмена, открывает браузер и папку,
+// а пользователь делает два клика: вставить адрес, загрузить распакованное.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -24,8 +25,20 @@ using Microsoft.Win32;
 static class Program
 {
     public const string AppName = "Stepchess Auto-Solver";
-    public const string AppVersion = "0.1.1";
+    public const string AppVersion = "0.1.2";
 
+    // само расширение: %USERPROFILE%\StepchessAutoSolver (manifest.json прямо в этой папке)
+    public static string ExtDir
+    {
+        get
+        {
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "StepchessAutoSolver");
+        }
+    }
+
+    // служебная папка (копия установщика для удаления)
     public static string BaseDir
     {
         get
@@ -36,7 +49,6 @@ static class Program
         }
     }
 
-    public static string ExtDir { get { return Path.Combine(BaseDir, "extension"); } }
     public static string SelfExe { get { return Assembly.GetExecutingAssembly().Location; } }
     public static string InstalledExe { get { return Path.Combine(BaseDir, "StepchessAutoSetup.exe"); } }
 
@@ -88,11 +100,14 @@ static class Program
                 InstallFiles();
                 Console.WriteLine("installed=" + ExtDir);
                 Console.WriteLine("uninstall=\"" + InstalledExe + "\" --uninstall");
-                bool noOpen = HasArg(args, "--no-open");
+
                 if (target != null)
                 {
-                    Console.WriteLine("browser=" + target.Key + " (" + target.Name + ") " + target.Url);
-                    if (!noOpen) OpenExtensionsPage(target);
+                    Console.WriteLine("browser=" + target.Key + " (" + target.Name + ")");
+                    Console.WriteLine("url=" + target.Url);
+                    try { Clipboard.SetText(target.Url); Console.WriteLine("clipboard=ok"); }
+                    catch (Exception) { Console.WriteLine("clipboard=fail"); }
+                    if (!HasArg(args, "--no-open")) OpenBrowser(target);
                 }
                 else
                 {
@@ -174,6 +189,7 @@ static class Program
             throw new InvalidOperationException("после распаковки нет manifest.json");
         }
 
+        Directory.CreateDirectory(BaseDir);
         try { File.Copy(SelfExe, InstalledExe, true); } catch (Exception) { }
         WriteUninstallEntry();
     }
@@ -187,7 +203,7 @@ static class Program
             k.SetValue("DisplayName", AppName + " (расширение для браузера)");
             k.SetValue("DisplayVersion", AppVersion);
             k.SetValue("Publisher", "Totostos30");
-            k.SetValue("InstallLocation", BaseDir);
+            k.SetValue("InstallLocation", ExtDir);
             k.SetValue("DisplayIcon", InstalledExe);
             k.SetValue("UninstallString", "\"" + InstalledExe + "\" --uninstall");
             k.SetValue("NoModify", 1, RegistryValueKind.DWord);
@@ -204,35 +220,39 @@ static class Program
         }
         catch (Exception) { }
 
+        int rc = 0;
+        RemoveDir(ExtDir);
+        RemoveDir(BaseDir, true);
+        Console.WriteLine("removed=" + ExtDir);
+        Console.WriteLine("removed=" + BaseDir);
+        return rc;
+    }
+
+    static void RemoveDir(string dir) { RemoveDir(dir, false); }
+
+    static void RemoveDir(string dir, bool selfCopy)
+    {
         try
         {
-            if (Directory.Exists(BaseDir))
+            if (!Directory.Exists(dir)) return;
+            try { Directory.Delete(dir, true); return; } catch (Exception) { }
+            foreach (string f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
             {
-                try { Directory.Delete(BaseDir, true); }
-                catch (Exception)
-                {
-                    try
-                    {
-                        foreach (string f in Directory.GetFiles(BaseDir, "*", SearchOption.AllDirectories))
-                        {
-                            try { File.Delete(f); } catch (Exception) { }
-                        }
-                        string cleanup = "/c ping 127.0.0.1 -n 2 > nul & rmdir /s /q \"" + BaseDir + "\"";
-                        ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", cleanup);
-                        psi.WindowStyle = ProcessWindowStyle.Hidden;
-                        Process.Start(psi);
-                    }
-                    catch (Exception) { }
-                }
+                try { File.Delete(f); } catch (Exception) { }
             }
-            Console.WriteLine("removed=" + BaseDir);
-            return 0;
+            if (selfCopy)
+            {
+                string cleanup = "/c ping 127.0.0.1 -n 2 > nul & rmdir /s /q \"" + dir + "\"";
+                ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", cleanup);
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                Process.Start(psi);
+            }
+            else
+            {
+                try { Directory.Delete(dir, true); } catch (Exception) { }
+            }
         }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine("uninstall: " + ex.Message);
-            return 1;
-        }
+        catch (Exception) { }
     }
 
     public static int DoDetect()
@@ -246,27 +266,18 @@ static class Program
         return 0;
     }
 
-    public static void OpenExtensionsPage(BrowserInfo b)
+    public static void OpenBrowser(BrowserInfo b)
     {
         try
         {
-            Process.Start(new ProcessStartInfo(b.Path, "\"" + b.Url + "\""));
+            Process.Start(new ProcessStartInfo(b.Path, ""));
         }
-        catch (Exception ex)
-        {
-            MessageBox.Show("Не удалось запустить браузер:\r\n" + ex.Message, AppName,
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
+        catch (Exception) { }
     }
 
     public static void OpenFolder()
     {
         try { Process.Start("explorer.exe", "\"" + ExtDir + "\""); } catch (Exception) { }
-    }
-
-    public static void CopyPath()
-    {
-        try { Clipboard.SetText(ExtDir); } catch (Exception) { }
     }
 }
 
@@ -283,11 +294,6 @@ class BrowserInfo
     public BrowserInfo(string key, string name, string path, string url)
     {
         Key = key; Name = name; Path = path; Url = url;
-    }
-
-    public override string ToString()
-    {
-        return Name + "  —  " + Path;
     }
 
     static string Local(string rel)
@@ -398,34 +404,31 @@ class BrowserInfo
 }
 
 // ---------------------------------------------------------------------------
-// Мастер установки
+// Мастер установки: два экрана, минимум текста и кнопок
 // ---------------------------------------------------------------------------
 class SetupForm : Form
 {
-    private const int HeaderH = 74;
-    private const int BodyY = 74;
-    private const int W = 640;
-    private const int H = 470;
+    private const int HeaderH = 60;
+    private const int W = 580;
+    private const int H = 360;
 
     private List<BrowserInfo> _found;
     private List<RadioButton> _radios = new List<RadioButton>();
     private Panel _stepInstall;
     private Panel _stepDone;
-    private Label _doneDir;
-    private Label _doneBrowser;
-    private Button _copyBtn;
+    private Label _doneUrl;
 
     public SetupForm(List<BrowserInfo> found)
     {
         _found = found;
 
-        Text = Program.AppName + " — установка расширения";
+        Text = Program.AppName;
         ClientSize = new Size(W, H);
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
-        Font = new Font("Segoe UI", 9f);
+        Font = new Font("Segoe UI", 10f);
         BackColor = Color.White;
 
         Controls.Add(BuildHeader());
@@ -433,7 +436,6 @@ class SetupForm : Form
         _stepDone = BuildDoneStep();
         Controls.Add(_stepInstall);
         Controls.Add(_stepDone);
-
         _stepDone.Visible = false;
     }
 
@@ -446,17 +448,10 @@ class SetupForm : Form
         Label title = new Label();
         title.Text = "Stepchess Auto-Solver";
         title.ForeColor = Color.White;
-        title.Font = new Font("Segoe UI", 15f, FontStyle.Bold);
+        title.Font = new Font("Segoe UI", 14f, FontStyle.Bold);
         title.AutoSize = true;
-        title.Location = new Point(18, 12);
+        title.Location = new Point(16, 15);
         head.Controls.Add(title);
-
-        Label sub = new Label();
-        sub.Text = "Расширение для авторешения задач stepchess.ru · версия " + Program.AppVersion;
-        sub.ForeColor = Color.FromArgb(180, 190, 200);
-        sub.AutoSize = true;
-        sub.Location = new Point(20, 44);
-        head.Controls.Add(sub);
 
         return head;
     }
@@ -464,29 +459,29 @@ class SetupForm : Form
     Panel BuildInstallStep()
     {
         Panel p = new Panel();
-        p.SetBounds(0, BodyY, W, H - BodyY);
+        p.SetBounds(0, HeaderH, W, H - HeaderH);
 
-        Label l1 = new Label();
-        l1.Text = "1. Выберите браузер, в котором будет работать расширение:";
-        l1.AutoSize = true;
-        l1.Location = new Point(18, 14);
-        p.Controls.Add(l1);
+        Label ask = new Label();
+        ask.Text = "В каком браузере будете решать задачи?";
+        ask.Font = new Font("Segoe UI", 11f, FontStyle.Bold);
+        ask.AutoSize = true;
+        ask.Location = new Point(16, 12);
+        p.Controls.Add(ask);
 
         FlowLayoutPanel list = new FlowLayoutPanel();
-        list.SetBounds(18, 40, 600, 186);
+        list.SetBounds(16, 42, 548, 150);
         list.FlowDirection = FlowDirection.TopDown;
         list.WrapContents = false;
         list.AutoScroll = true;
-        list.BorderStyle = BorderStyle.FixedSingle;
         list.Padding = new Padding(8);
+        list.BorderStyle = BorderStyle.FixedSingle;
         p.Controls.Add(list);
 
         if (_found.Count == 0)
         {
             Label none = new Label();
-            none.Text = "Chromium-браузеры не найдены. Установите Chrome, Edge, Яндекс Браузер,\r\n" +
-                        "Opera, Vivaldi или Brave и запустите установщик снова.";
-            none.ForeColor = Color.FromArgb(180, 40, 40);
+            none.Text = "Браузер не найден. Всё равно нажмите «Установить»\r\n" +
+                        "и откройте браузер сами.";
             none.AutoSize = true;
             list.Controls.Add(none);
         }
@@ -494,60 +489,34 @@ class SetupForm : Form
         {
             for (int i = 0; i < _found.Count; i++)
             {
-                BrowserInfo b = _found[i];
-
                 RadioButton rb = new RadioButton();
-                rb.Text = b.Name;
+                rb.Text = _found[i].Name;
                 rb.AutoSize = true;
-                rb.Tag = b;
+                rb.Tag = _found[i];
                 rb.Checked = (i == 0);
-                rb.Margin = new Padding(2, 5, 2, 1);
+                rb.Margin = new Padding(2, 6, 2, 6);
                 _radios.Add(rb);
                 list.Controls.Add(rb);
-
-                Label pathLabel = new Label();
-                pathLabel.Text = "      " + b.Path;
-                pathLabel.ForeColor = Color.FromArgb(120, 125, 130);
-                pathLabel.AutoSize = true;
-                pathLabel.Font = new Font("Consolas", 8f);
-                pathLabel.Margin = new Padding(2, 0, 2, 8);
-                list.Controls.Add(pathLabel);
             }
         }
 
-        Label l2 = new Label();
-        l2.Text = "2. Нажмите «Установить» — расширение распакуется в профиль пользователя,\r\n" +
-                  "    откроется страница расширений выбранного браузера и папка расширения.";
-        l2.AutoSize = true;
-        l2.Location = new Point(18, 238);
-        p.Controls.Add(l2);
-
-        Label warn = new Label();
-        warn.Text = "Chrome и Edge не разрешают ставить расширения полностью автоматически:\r\n" +
-                    "останется включить «Режим разработчика» и нажать «Загрузить распакованное».";
-        warn.ForeColor = Color.FromArgb(140, 100, 20);
-        warn.AutoSize = true;
-        warn.Location = new Point(18, 286);
-        p.Controls.Add(warn);
-
         Button install = new Button();
-        install.Text = "Установить и открыть браузер";
-        install.SetBounds(18, 336, 250, 42);
+        install.Text = "Установить";
+        install.SetBounds(16, 208, 240, 48);
         install.BackColor = Color.FromArgb(35, 134, 54);
         install.ForeColor = Color.White;
         install.FlatStyle = FlatStyle.Flat;
         install.FlatAppearance.BorderSize = 0;
-        install.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
-        install.Enabled = _found.Count > 0;
+        install.Font = new Font("Segoe UI", 12f, FontStyle.Bold);
         install.Click += new EventHandler(OnInstallClick);
         p.Controls.Add(install);
 
-        Button close = new Button();
-        close.Text = "Закрыть";
-        close.SetBounds(280, 336, 110, 42);
-        close.FlatStyle = FlatStyle.System;
-        close.Click += new EventHandler(delegate(object s, EventArgs e) { Close(); });
-        p.Controls.Add(close);
+        Button cancel = new Button();
+        cancel.Text = "Отмена";
+        cancel.SetBounds(272, 208, 110, 48);
+        cancel.FlatStyle = FlatStyle.System;
+        cancel.Click += new EventHandler(delegate(object s, EventArgs e) { Close(); });
+        p.Controls.Add(cancel);
 
         return p;
     }
@@ -555,80 +524,63 @@ class SetupForm : Form
     Panel BuildDoneStep()
     {
         Panel p = new Panel();
-        p.SetBounds(0, BodyY, W, H - BodyY);
+        p.SetBounds(0, HeaderH, W, H - HeaderH);
 
         Label ok = new Label();
-        ok.Text = "Готово: расширение распаковано";
-        ok.Font = new Font("Segoe UI", 12f, FontStyle.Bold);
-        ok.ForeColor = Color.FromArgb(26, 127, 55);
+        ok.Text = "Готово. Осталось 3 шага в браузере:";
+        ok.Font = new Font("Segoe UI", 11f, FontStyle.Bold);
         ok.AutoSize = true;
-        ok.Location = new Point(18, 14);
+        ok.Location = new Point(16, 10);
         p.Controls.Add(ok);
 
-        Label dirLabel = new Label();
-        dirLabel.Text = "Папка расширения (её нужно выбрать в браузере):";
-        dirLabel.AutoSize = true;
-        dirLabel.Location = new Point(18, 48);
-        p.Controls.Add(dirLabel);
+        Label s1 = new Label();
+        s1.Text = "1.  Нажмите Ctrl+V, потом Enter    (адрес страницы уже скопирован)";
+        s1.AutoSize = true;
+        s1.Font = new Font("Segoe UI", 10.5f);
+        s1.Location = new Point(16, 44);
+        p.Controls.Add(s1);
 
-        _doneDir = new Label();
-        _doneDir.Text = Program.ExtDir;
-        _doneDir.SetBounds(18, 68, 596, 34);
-        _doneDir.Font = new Font("Consolas", 8.5f);
-        _doneDir.BorderStyle = BorderStyle.FixedSingle;
-        _doneDir.Padding = new Padding(4);
-        p.Controls.Add(_doneDir);
+        Label s2 = new Label();
+        s2.Text = "2.  Включите «Режим разработчика»    (переключатель справа вверху)";
+        s2.AutoSize = true;
+        s2.Font = new Font("Segoe UI", 10.5f);
+        s2.Location = new Point(16, 72);
+        p.Controls.Add(s2);
 
-        _doneBrowser = new Label();
-        _doneBrowser.Text = "";
-        _doneBrowser.AutoSize = true;
-        _doneBrowser.Location = new Point(18, 112);
-        p.Controls.Add(_doneBrowser);
+        Label s3 = new Label();
+        s3.Text = "3.  Нажмите «Загрузить распакованное» и выберите папку StepchessAutoSolver";
+        s3.AutoSize = true;
+        s3.Font = new Font("Segoe UI", 10.5f);
+        s3.Location = new Point(16, 100);
+        p.Controls.Add(s3);
 
-        Label steps = new Label();
-        steps.Text =
-            "Осталось два клика в браузере:\r\n\r\n" +
-            "     1) включите переключатель «Режим разработчика» (Developer mode) справа вверху;\r\n" +
-            "     2) нажмите «Загрузить распакованное» (Load unpacked) и выберите папку выше.\r\n\r\n" +
-            "Страница расширений уже открыта, папку можно открыть кнопкой ниже.";
-        steps.AutoSize = true;
-        steps.Location = new Point(18, 136);
-        p.Controls.Add(steps);
+        _doneUrl = new Label();
+        _doneUrl.Text = "";
+        _doneUrl.AutoSize = true;
+        _doneUrl.ForeColor = Color.FromArgb(120, 125, 130);
+        _doneUrl.Location = new Point(16, 136);
+        p.Controls.Add(_doneUrl);
 
-        Button again = new Button();
-        again.Text = "Открыть страницу расширений";
-        again.SetBounds(18, 250, 230, 36);
-        again.Click += new EventHandler(OnOpenPageAgain);
-        p.Controls.Add(again);
+        Label dir = new Label();
+        dir.Text = "Папка: " + Program.ExtDir;
+        dir.AutoSize = true;
+        dir.ForeColor = Color.FromArgb(120, 125, 130);
+        dir.Font = new Font("Consolas", 8.5f);
+        dir.Location = new Point(16, 158);
+        p.Controls.Add(dir);
 
         Button folder = new Button();
         folder.Text = "Открыть папку";
-        folder.SetBounds(258, 250, 140, 36);
+        folder.SetBounds(16, 190, 170, 44);
         folder.Click += new EventHandler(delegate(object s, EventArgs e) { Program.OpenFolder(); });
         p.Controls.Add(folder);
 
-        _copyBtn = new Button();
-        _copyBtn.Text = "Скопировать путь";
-        _copyBtn.SetBounds(408, 250, 160, 36);
-        _copyBtn.Click += new EventHandler(delegate(object s, EventArgs e)
-        {
-            Program.CopyPath();
-            _copyBtn.Text = "Скопировано";
-        });
-        p.Controls.Add(_copyBtn);
-
         Button finish = new Button();
-        finish.Text = "Закрыть";
-        finish.SetBounds(18, 300, 120, 36);
+        finish.Text = "Готово";
+        finish.SetBounds(198, 190, 130, 44);
         finish.FlatStyle = FlatStyle.System;
         finish.Click += new EventHandler(delegate(object s, EventArgs e) { Close(); });
         p.Controls.Add(finish);
-
-        Label footer = new Label();
-        footer.Text = "Удаление: «Параметры → Приложения» или \u0022" + Program.InstalledExe + "\u0022 --uninstall";
-        footer.ForeColor = Color.FromArgb(120, 125, 130);
-        footer.SetBounds(18, 352, 600, 20);
-        p.Controls.Add(footer);
 
         return p;
     }
@@ -647,17 +599,20 @@ class SetupForm : Form
         try
         {
             Cursor = Cursors.WaitCursor;
-            Program.InstallFiles();
             BrowserInfo b = Selected();
+            Program.InstallFiles();
+
             if (b != null)
             {
-                _doneBrowser.Text = "Браузер: " + b.Name + "  →  " + b.Url;
-                Program.OpenExtensionsPage(b);
+                try { Clipboard.SetText(b.Url); } catch (Exception) { }
+                _doneUrl.Text = "Адрес для шага 1: " + b.Url;
+                Program.OpenBrowser(b);
             }
             else
             {
-                _doneBrowser.Text = "Браузер не выбран — откройте страницу расширений вручную.";
+                _doneUrl.Text = "Откройте браузер сами и введите адрес: chrome://extensions";
             }
+
             Program.OpenFolder();
             _stepInstall.Visible = false;
             _stepDone.Visible = true;
@@ -672,12 +627,5 @@ class SetupForm : Form
         {
             Cursor = Cursors.Default;
         }
-    }
-
-    void OnOpenPageAgain(object sender, EventArgs e)
-    {
-        BrowserInfo b = Selected();
-        if (b != null) Program.OpenExtensionsPage(b);
-        else Program.OpenFolder();
     }
 }

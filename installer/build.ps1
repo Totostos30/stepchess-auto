@@ -74,40 +74,9 @@ if (-not (Test-Path $exe)) { throw 'компиляция не удалась' }
 "exe: {0:N2} MB" -f ((Get-Item $exe).Length / 1MB)
 
 # --- 4. архив для раздачи ---------------------------------------------------
-$readme = @"
-Stepchess Auto-Solver — установка расширения
-============================================
-
-1. Распакуйте архив в любую папку.
-2. Запустите StepchessAutoSetup.exe.
-3. Выберите браузер (Chrome, Edge, Яндекс Браузер, Opera, Vivaldi, Brave, Chromium).
-4. Нажмите «Установить и открыть браузер».
-5. В открывшейся странице расширений:
-      • включите «Режим разработчика» (Developer mode);
-      • нажмите «Загрузить распакованное» (Load unpacked);
-      • выберите папку, которую покажет установщик
-        (%LOCALAPPDATA%\StepchessAutoSolver\extension).
-
-Почему нельзя совсем автоматически
-----------------------------------
-Chrome и Edge намеренно запрещают установку расширений в обход официального
-магазина (защита от вредоносных расширений), поэтому загрузить распакованное
-расширение программно нельзя — остаются два клика вручную.
-
-Официальный способ без этих кликов — публикация в Chrome Web Store
-(или MS Edge Add-ons): тогда установка идёт одним нажатием из магазина.
-
-После установки
----------------
-Откройте задачу на stepchess.ru — справа снизу появится панель
-«Stepchess Auto» с кнопкой «Авторешение».
-
-Удаление
---------
-«Параметры → Приложения → Stepchess Auto-Solver»,
-либо: "%LOCALAPPDATA%\StepchessAutoSolver\StepchessAutoSetup.exe" --uninstall
-Само расширение после этого нужно убрать на странице расширений браузера.
-"@
+$readmeSource = Join-Path $PSScriptRoot 'УСТАНОВКА.txt'
+$readmePath = Join-Path $build 'УСТАНОВКА.txt'
+Copy-Item $readmeSource $readmePath -Force
 $readmePath = Join-Path $build 'УСТАНОВКА.txt'
 [System.IO.File]::WriteAllText($readmePath, $readme, (New-Object System.Text.UTF8Encoding($true)))
 
