@@ -9,13 +9,14 @@ const DEFAULTS = {
   apiMoves: true,
   trustSite: true,
   strictControl: true,
+  controlUseEngine: false,
   autoStartExam: false,
   showPanel: true,
   mode: 'stockfish',
 };
 
 const FIELDS = ['movetime', 'maxDepth', 'multipv', 'retryMultipv', 'moveDelay', 'mode'];
-const CHECKS = ['trustSite', 'strictControl', 'autoStartExam', 'autoNext', 'autoResume', 'apiMoves', 'showPanel'];
+const CHECKS = ['trustSite', 'strictControl', 'controlUseEngine', 'autoStartExam', 'autoNext', 'autoResume', 'apiMoves', 'showPanel'];
 
 function $(id) {
   return document.getElementById(id);

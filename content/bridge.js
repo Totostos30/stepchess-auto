@@ -496,6 +496,52 @@
     }
   }
 
+  /**
+   * Самовосстановление для случая «сайт применил наш ход к game, но не посчитал его»
+   * (наша очередь не наступает, ответ сайта не приходит). Откатываем ход в game и
+   * играем его заново через штатный обработчик — тогда сайт проведёт валидацию
+   * и запустит свой ответ.
+   */
+  function repairMove() {
+    const inst = findInstance();
+    if (!inst) return { ok: false, reason: 'no-instance' };
+
+    const s = inst.state || {};
+    const our = s.first_move === 'black' ? 'b' : 'w';
+    let turn = null;
+    try {
+      turn = inst.game.turn();
+    } catch (_) {}
+    if (!turn) return { ok: false, reason: 'no-game' };
+    if (turn === our) return { ok: false, reason: 'our-turn' };
+    if (
+      s.saving_result ||
+      /success/i.test(String(s.stage)) ||
+      s.puzzle_current_state === 'timeouted'
+    ) {
+      return { ok: false, reason: 'finished' };
+    }
+
+    const line = Array.isArray(s.moves) ? s.moves[s.correct_i | 0] : null;
+    const expected = line && line[s.checkCounter | 0];
+    if (!expected) return { ok: false, reason: 'no-expected' };
+
+    const m = /^([a-h][1-8])-([a-h][1-8])/.exec(expected);
+    const from = m ? m[1] : expected.slice(0, 2);
+    const to = m ? m[2] : expected.slice(2, 4);
+
+    try {
+      inst.game.undo();
+    } catch (_) {}
+
+    try {
+      inst.move.call(inst, from, to);
+      return { ok: true, move: from + '-' + to };
+    } catch (e) {
+      return { ok: false, reason: 'throw', error: String((e && e.message) || e) };
+    }
+  }
+
   function doMove(args) {
     const { from, to, promo, via, expectFen } = args || {};
     if (!from || !to) return { ok: false, error: 'from/to required' };
@@ -623,21 +669,41 @@
   // Решённость / переход дальше
   // -------------------------------------------------------------------------
 
-  // Кнопка «Начать» в окне контрольной работы (exam-overlay-card).
+  // Кнопка старта в окне контрольной работы (exam-overlay-card).
   // Наличие этой кнопки — самый надёжный признак «КР ещё не начата»
   // (после клика stage ещё какое-то время остаётся "welcome", пока грузятся вопросы).
+  function examFlags(inst) {
+    const s = (inst && inst.state) || {};
+    return {
+      stage: String(s.stage || ''),
+      screen: String(s.state || ''),
+      hasPuzzles: Array.isArray(s.puzzles) && s.puzzles.length > 0,
+    };
+  }
+
   function findStartButton() {
-    const cards = document.querySelectorAll('.exam-overlay-card');
-    for (const card of cards) {
-      for (const b of card.querySelectorAll('.btn')) {
-        const t = (b.textContent || '').trim();
-        if (/^(начать|начать работу|пройти|start)|начать/i.test(t)) return b;
-      }
+    const buttons = [];
+    for (const card of document.querySelectorAll('.exam-overlay-card')) {
+      for (const b of card.querySelectorAll('.btn')) buttons.push(b);
+    }
+    if (!buttons.length) return null;
+
+    // локализация на сайте разная: «Старт», «Начать», «Пройти», «Start»
+    for (const b of buttons) {
+      const t = (b.textContent || '').trim();
+      if (/старт|начать|пройти|start/i.test(t)) return b;
+    }
+
+    // запасной путь: окно «добро пожаловать» (вопросы ещё не загружены) —
+    // единственная кнопка в нём и есть старт
+    const f = examFlags(findInstance());
+    if (!f.hasPuzzles && (/welcome/i.test(f.stage) || /welcome/i.test(f.screen))) {
+      return buttons[0];
     }
     return null;
   }
 
-  // Кнопка «Начать» в окне контрольной работы (exam-overlay-card).
+  // Кнопка старта в окне контрольной работы (exam-overlay-card).
   function clickStartExam() {
     const btn = findStartButton();
     if (btn) {
@@ -699,6 +765,9 @@
     },
     move(args) {
       return doMove(args);
+    },
+    repairMove() {
+      return repairMove();
     },
     promote(args) {
       return { ok: pickPromotion(args && args.promo) };

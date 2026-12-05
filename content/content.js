@@ -17,6 +17,7 @@
     apiMoves: true,     // сначала пробовать внутренний вызов, потом клики
     trustSite: true,    // сверять ход движка с решением сайта (без «решено с ошибками»)
     strictControl: true, // в контрольной не ходить без подтверждённого хода (ошибка = провал вопроса)
+    controlUseEngine: false, // в КР считать анализ движком (не обязательно для хода)
     autoStartExam: false, // не начинать контрольную без явного нажатия
     showPanel: true,
     autoResume: true,   // продолжать на следующей задаче
@@ -88,6 +89,18 @@
   }
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  /**
+   * Безопасный вызов моста: отказ (ok:false) и таймаут превращаются в результат,
+   * а не в исключение. Цикл авторешения не должен падать из-за одного неудачного хода.
+   */
+  async function bridgeSafe(op, args, timeoutMs) {
+    try {
+      return await bridge(op, args, timeoutMs);
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e) };
+    }
+  }
 
   // =========================================================================
   // Stockfish через SW + offscreen
@@ -416,13 +429,31 @@
       controlIndex: st.control ? st.control.index | 0 : -1,
     };
 
-    const res = await bridge('move', {
+    // Никогда не бросаем наружу: отказ моста (например, stale-position при смене
+    // вопроса) не должен убивать цикл авторешения.
+    const res = await bridgeSafe('move', {
       from,
       to,
       promo,
       via: settings.apiMoves ? 'api' : 'click',
       expectFen: st.fen,
     });
+
+    if (!res || res.ok === false) {
+      const err = String((res && res.error) || 'bridge error');
+      if (/stale-position/.test(err)) {
+        // сайт уже перешёл к следующему вопросу/позиции — просто перечитаем состояние
+        return { result: 'stale', state: st };
+      }
+      if (/exam-finished|already-solved/.test(err)) {
+        return { result: 'solved', state: (await getState()) || st };
+      }
+      if (/instance not found/.test(err)) {
+        return { result: 'stale', state: st };
+      }
+      log('мост не дал сделать ход: ' + err);
+      return { result: 'timeout', state: st };
+    }
 
     const viaApi = res && res.ok && res.via === 'api';
 
@@ -474,7 +505,7 @@
       if (viaApi && !apiClickFallback && Date.now() - t0 > 500) {
         apiClickFallback = true;
         log('внутренний ход не сработал — пробую кликами');
-        await bridge('move', { from, to, promo, via: 'click', expectFen: before.fen });
+        await bridgeSafe('move', { from, to, promo, via: 'click', expectFen: before.fen });
       }
     }
 
@@ -538,6 +569,58 @@
           log('ход по решению сайта: ' + site.san + ' (' + site.uci + ')');
           return (await tryMove(st, site.uci)).result;
         }
+      }
+
+      // --- контрольная: быстрый путь без движка ---
+      // В КР движок нужен только для «красоты» (анализ в панели). Если он недоступен
+      // или падает, прохождение не должно вставать: ход берём из решения сайта сразу.
+      if (isControl && site && !settings.controlUseEngine) {
+        const quick = {
+          fen: st.fen,
+          site,
+          lines: [
+            {
+              uci: site.uci,
+              san: site.san,
+              pv: [site.uci],
+              depth: 0,
+              scoreType: null,
+              score: null,
+              fromSite: true,
+            },
+          ],
+        };
+        S.lastLines = quick.lines;
+        render(st, quick, 'по решению сайта', 'run');
+
+        if (settings.moveDelay) await sleep(settings.moveDelay);
+        if (S.stopRequested) return 'idle';
+
+        log('ход ' + site.san + ' (по решению сайта)');
+        const r = await tryMove(st, site.uci);
+
+        if (r.result === 'solved') {
+          onSolved(r.state);
+          return 'solved';
+        }
+        if (r.result === 'accepted') {
+          S.movesMade++;
+          log(
+            r.advanced
+              ? r.error
+                ? 'КР: вопрос зачтён с ошибкой, сайт переключил на следующий'
+                : 'КР: вопрос решён, сайт переключил на следующий'
+              : 'принято, ждём ответ сайта',
+          );
+          setStatusSafe(r.advanced ? 'вопрос решён, следующий…' : 'принято', 'run');
+          return 'accepted';
+        }
+        if (r.result === 'rejected') {
+          log('КР: сайт отклонил ход — вопрос провален');
+          return 'idle';
+        }
+        log('нет реакции на ход — перечитываю состояние');
+        return 'idle';
       }
 
       // --- Stockfish ---
@@ -641,6 +724,10 @@
             }
             return 'accepted';
           }
+          if (r.result === 'stale') {
+            log('позиция уже сменилась — перечитываю состояние');
+            return 'idle';
+          }
           if (r.result === 'rejected') {
             if (isControl) {
               // в КР отказ = вопрос уже провален и сайт ушёл дальше, перебирать нельзя
@@ -664,6 +751,10 @@
         }
       }
       return lastResult;
+    } catch (e) {
+      // Любая неожиданность (мост, движок, разметка) не должна убивать цикл.
+      log('сбой шага: ' + String((e && e.message) || e));
+      return 'idle';
     } finally {
       S.busy = false;
     }
@@ -730,52 +821,82 @@
 
     let idle = 0;
     let guard = 0;
+    let waitSameFen = 0;
+    let lastWaitFen = null;
+    let repairedFor = null;
 
-    while (S.running && !S.stopRequested && guard++ < 400) {
-      const st = await getState();
-      if (!st || !st.fen) {
-        await sleep(300);
-        if (++idle > 40) stopSolving('нет доски на странице');
-        continue;
-      }
-      idle = 0;
+    try {
+      while (S.running && !S.stopRequested && guard++ < 400) {
+        try {
+          const st = await getState();
+          if (!st || !st.fen) {
+            await sleep(300);
+            if (++idle > 40) stopSolving('нет доски на странице');
+            continue;
+          }
+          idle = 0;
 
-      if (st.solved) {
-        onSolved(st);
-        return;
-      }
-      // --- контрольная работа ---
-      if (st.control) {
-        if (st.control.notStarted) {
-          stopSolving('КР не начата — нажмите «Старт КР»');
-          return;
+          if (st.solved) {
+            onSolved(st);
+            return;
+          }
+          // --- контрольная работа ---
+          if (st.control) {
+            if (st.control.notStarted) {
+              stopSolving('КР не начата — нажмите «Старт КР»');
+              return;
+            }
+            if (st.control.saving) {
+              setStatusSafe('сохраняю результат КР…', 'warn');
+              await sleep(300);
+              continue;
+            }
+          }
+          if (st.puzzle && st.puzzle.limitAllowed === false) {
+            stopSolving('исчерпан лимит попыток');
+            return;
+          }
+          if (st.puzzle && st.puzzle.attemptSaving) {
+            setStatusSafe('сохраняю попытку…', 'warn');
+            await sleep(250);
+            continue;
+          }
+          if (!st.isOurTurn) {
+            setStatusSafe('ждём ход сайта…', 'warn');
+
+            // Самовосстановление: сайт «застрял» — ход применён к его game, но не
+            // посчитан (шах/проверка/исключение), поэтому наша очередь не наступает.
+            if (lastWaitFen === st.fen) {
+              waitSameFen++;
+            } else {
+              lastWaitFen = st.fen;
+              waitSameFen = 0;
+            }
+            if (waitSameFen === 40 && repairedFor !== st.fen) {
+              repairedFor = st.fen;
+              const rep = await bridgeSafe('repairMove', {}, 2000);
+              if (rep && rep.ok) log('сайт не ответил — откатил и повторил ход');
+              else if (rep && rep.reason && rep.reason !== 'our-turn') {
+                log('шаг восстановления: ' + rep.reason);
+              }
+            }
+            await sleep(120);
+            continue;
+          }
+          waitSameFen = 0;
+          lastWaitFen = null;
+
+          const r = await stepOnce({ manual: false });
+          if (r === 'idle' || r === 'busy') await sleep(200);
+        } catch (e) {
+          log('сбой цикла: ' + String((e && e.message) || e) + ' — продолжаю');
+          await sleep(400);
         }
-        if (st.control.saving) {
-          setStatusSafe('сохраняю результат КР…', 'warn');
-          await sleep(300);
-          continue;
-        }
       }
-      if (st.puzzle && st.puzzle.limitAllowed === false) {
-        stopSolving('исчерпан лимит попыток');
-        return;
-      }
-      if (st.puzzle && st.puzzle.attemptSaving) {
-        setStatusSafe('сохраняю попытку…', 'warn');
-        await sleep(250);
-        continue;
-      }
-      if (!st.isOurTurn) {
-        setStatusSafe(st.control ? 'ждём ход сайта…' : 'ждём ход сайта…', 'warn');
-        await sleep(70);
-        continue;
-      }
-
-      const r = await stepOnce({ manual: false });
-      if (r === 'idle' || r === 'busy') await sleep(200);
+    } finally {
+      // что бы ни случилось, панель не должна врать про «работает»
+      if (S.running) stopSolving('готово');
     }
-
-    if (S.running) stopSolving('готово');
   }
 
   function stopSolving(reason) {
