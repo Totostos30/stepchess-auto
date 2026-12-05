@@ -17,3 +17,6 @@ test/profile_*/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# артефакты сборки установщика
+/build/
