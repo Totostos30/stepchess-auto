@@ -49,6 +49,15 @@ async function json(url, tries = 80) {
 const results = [];
 const check = (n, ok, info = '') => { results.push({ n, ok }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${n}${info ? '  — ' + info : ''}`); };
 
+// бандл сайта (chess.js + chessground) не лежит в репозитории — нужен из локальной копии КР
+const BUNDLE = path.join(ROOT, 'КР_files', 'c.min.js');
+if (!fs.existsSync(BUNDLE)) {
+  console.log('SKIP: нет ' + BUNDLE);
+  console.log('Для запуска теста КР положите сохранённую копию страницы КР рядом с проектом');
+  console.log('(файл КР_files/c.min.js из неё).');
+  process.exit(0);
+}
+
 const server = spawn(process.execPath, [path.join(ROOT, 'test', 'mock', 'server.mjs')], {
   stdio: ['ignore', 'pipe', 'pipe'],
 });
