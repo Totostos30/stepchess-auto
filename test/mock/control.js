@@ -194,7 +194,25 @@ const QUESTIONS = [
       return false;
     },
   };
-  window.__MOCK__ = { state, instance, getGame: () => game };
+  window.__MOCK__ = {
+    state,
+    instance,
+    getGame: () => game,
+    // инъекция сбоя: сайт «переключил вопрос» в момент, когда расширение уже
+    // собралось ходить по старой позиции (имитация гонки в контрольной)
+    forceSwitch() {
+      clearTimeout(replyTimer);
+      state.puzzle_counter++;
+      if (state.puzzle_counter >= state.puzzles.length) {
+        finishExam(false);
+        log('force-switch', { index: state.puzzle_counter, exam: true });
+        return { ok: true, exam: true };
+      }
+      loadQuestion();
+      log('force-switch', { index: state.puzzle_counter });
+      return { ok: true, index: state.puzzle_counter };
+    },
+  };
 
   // --------------------------------------------- эмуляция React-fiber для моста
   const boardEl = document.getElementById('dirty');
