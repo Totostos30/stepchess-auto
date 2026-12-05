@@ -195,18 +195,25 @@ try {
     check('все вопросы решены без ошибок', stats.correct === 3 && stats.errors === 0,
       `верно=${stats.correct}, ошибок=${stats.errors}`);
 
+    // расширение фиксирует финал не мгновенно (опрос + отрисовка) — подождём статус
+    let panel = null;
+    for (let i = 0; i < 40; i++) {
+      await sleep(250);
+      panel = await ev(`(function(){
+        const s=document.getElementById('sca-host').shadowRoot;
+        return {status:(s.querySelector('.status')||{}).textContent,
+                banner:(s.querySelector('.banner')||{}).textContent,
+                pv:[...(s.querySelectorAll('.pv ol li'))].map(li=>li.textContent.trim()),
+                log:[...s.querySelectorAll('.log div')].map(d=>d.textContent)};
+      })()`);
+      if (panel && /КР пройдена/.test(panel.status + ' ' + panel.banner)) break;
+    }
+
     const log = await ev(`window.__MOCKLOG`);
     const moves = log.filter((x) => x.what === 'move');
     console.log('\nходы:', JSON.stringify(moves.map((m) => `${m.from}${m.to}${m.ok ? ' OK' : ' FAIL'}`)));
     check('ни одного отклонённого хода', moves.every((m) => m.ok), moves.filter((m) => !m.ok).length + ' отклонено');
 
-    const panel = await ev(`(function(){
-      const s=document.getElementById('sca-host').shadowRoot;
-      return {status:(s.querySelector('.status')||{}).textContent,
-              banner:(s.querySelector('.banner')||{}).textContent,
-              pv:[...(s.querySelectorAll('.pv ol li'))].map(li=>li.textContent.trim()),
-              log:[...s.querySelectorAll('.log div')].map(d=>d.textContent)};
-    })()`);
     console.log('\nпанель:', JSON.stringify(panel, null, 2));
     check('панель сообщает об успехе', /КР пройдена/.test(panel.status + ' ' + panel.banner), panel.status);
 
