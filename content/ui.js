@@ -1,0 +1,450 @@
+// ui.js — панель расширения (isolated world). Shadow DOM, чтобы стили сайта не мешали.
+(function () {
+  'use strict';
+
+  if (window.SCAPanel) return;
+
+  const FILES = 'abcdefgh';
+  const GLYPH = {
+    K: '\u2654', Q: '\u2655', R: '\u2656', B: '\u2657', N: '\u2658', P: '\u2659',
+    k: '\u265A', q: '\u265B', r: '\u265C', b: '\u265D', n: '\u265E', p: '\u265F',
+  };
+
+  const STYLE = `
+  :host { all: initial; }
+  * { box-sizing: border-box; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+  .panel {
+    position: fixed; right: 18px; bottom: 18px; width: 324px;
+    background: #1c2128; color: #e6edf3; border: 1px solid #30363d;
+    border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.45);
+    z-index: 2147483000; overflow: hidden; user-select: none;
+    font-size: 12px; line-height: 1.35;
+  }
+  .panel.collapsed .body { display: none; }
+  .hdr {
+    display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+    background: linear-gradient(180deg,#222831,#1b2027);
+    border-bottom: 1px solid #30363d; cursor: move;
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #6e7681; flex: 0 0 auto; }
+  .dot.run { background: #3fb950; box-shadow: 0 0 8px #3fb95099; }
+  .dot.warn { background: #d29922; }
+  .dot.err { background: #f85149; }
+  .title { font-weight: 700; font-size: 12.5px; letter-spacing: .2px; }
+  .status { margin-left: auto; width: 104px; text-align: right; font-size: 11px;
+            color: #8b949e; white-space: nowrap; overflow: hidden;
+            text-overflow: ellipsis; flex: 0 0 auto; }
+  .stopbtn {
+    flex: 0 0 auto; border: 1px solid #b62324; background: #8b2c24; color: #fff;
+    border-radius: 6px; padding: 3px 9px; font-size: 11px; font-weight: 700;
+    line-height: 1.2; cursor: pointer; white-space: nowrap;
+  }
+  .stopbtn:hover:not(:disabled) { background: #b62324; }
+  .stopbtn:disabled {
+    border-color: #30363d; background: #21262d; color: #6e7681; cursor: default;
+  }
+  .icon-btn {
+    border: 0; background: transparent; color: #8b949e; cursor: pointer;
+    font-size: 14px; line-height: 1; padding: 2px 4px; border-radius: 6px;
+  }
+  .icon-btn:hover { background: #30363d; color: #e6edf3; }
+
+  .body { padding: 10px; }
+  .top { display: flex; gap: 10px; align-items: flex-start; }
+
+  .board {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    grid-template-rows: repeat(8, 1fr);   /* иначе пустые ряды схлопываются */
+    width: 168px; height: 168px; flex: 0 0 auto;
+    border-radius: 6px; overflow: hidden; border: 1px solid #30363d;
+  }
+  .sq {
+    position: relative; display: flex; align-items: center; justify-content: center;
+    min-width: 0; min-height: 0;
+    font-size: 17px; line-height: 1;
+  }
+  .sq.light { background: #e8d3ab; }
+  .sq.dark  { background: #b07d54; }
+  .sq .g { position: relative; z-index: 2; }
+  .sq .g.w { color: #fffdf7; text-shadow: 0 0 1px #333, 0 1px 1px #00000055; }
+  .sq .g.b { color: #16110d; text-shadow: 0 0 1px #fff8, 0 1px 1px #ffffff33; }
+  .sq.hl::after {
+    content: ""; position: absolute; inset: 0; background: rgba(63,185,80,.35);
+    box-shadow: inset 0 0 0 2px #3fb950; z-index: 1;
+  }
+  .sq.hl-dest::after {
+    content: ""; position: absolute; inset: 0; background: rgba(88,166,255,.30);
+    box-shadow: inset 0 0 0 2px #58a6ff; z-index: 1;
+  }
+
+  .meta { flex: 1 1 auto; display: flex; flex-direction: column; gap: 3px; }
+  .kv { display: flex; justify-content: space-between; gap: 6px; }
+  .kv .k { color: #8b949e; }
+  .kv .v { color: #e6edf3; font-variant-numeric: tabular-nums; text-align: right;
+           overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 130px; }
+  .kv .v.bad { color: #f85149; }
+  .kv .v.good { color: #3fb950; }
+
+  .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 9px; }
+  .btns .wide { grid-column: 1 / -1; }
+  button.b {
+    border: 1px solid #30363d; background: #21262d; color: #e6edf3;
+    border-radius: 8px; padding: 7px 8px; font-size: 12px; font-weight: 600;
+    cursor: pointer; transition: background .12s, border-color .12s;
+  }
+  button.b:hover { background: #30363d; }
+  button.b:disabled { opacity: .45; cursor: default; }
+  button.b.primary { background: #238636; border-color: #2ea043; }
+  button.b.primary:hover { background: #2ea043; }
+  button.b.danger { background: #8b2c24; border-color: #b62324; }
+  button.b.danger:hover { background: #b62324; }
+  button.b.next { background: #1f6feb; border-color: #388bfd; }
+  button.b.next:hover { background: #388bfd; }
+
+  /* Высоты всех «растущих» блоков зафиксированы: панель не меняет размер
+     и кнопки (в т.ч. «Стоп») не смещаются при обновлении списка ходов и лога. */
+  .pv { margin-top: 9px; border-top: 1px solid #30363d; padding-top: 7px; }
+  .pv-head { color: #8b949e; font-size: 11px; height: 15px; margin-bottom: 4px;
+             display: flex; justify-content: space-between; }
+  .pv ol { margin: 0; padding-left: 16px; height: 62px; overflow: hidden; }
+  .pv li { margin: 2px 0; color: #c9d1d9; height: 18px; white-space: nowrap;
+           overflow: hidden; text-overflow: ellipsis; }
+  .pv li .san { color: #e6edf3; font-weight: 700; }
+  .pv li .sc { color: #8b949e; font-variant-numeric: tabular-nums; }
+  .pv li .cont { color: #6e7681; }
+  .pv li.best .san { color: #3fb950; }
+  .pv li.site .san::after { content: " ✓"; color: #3fb950; }
+
+  .log { margin-top: 8px; border-top: 1px solid #30363d; padding-top: 6px;
+         height: 54px; overflow: hidden; color: #8b949e; font-size: 11px; }
+  .log div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+             height: 16px; }
+
+  .banner {
+    display: flex; align-items: center; justify-content: center;
+    margin-top: 8px; height: 30px; padding: 0 9px; border-radius: 8px;
+    background: #21262d; color: #8b949e; font-weight: 700; font-size: 11.5px;
+    text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .banner.solved { background: #1a7f37; color: #fff; }
+  .banner.site { background: #1f3a5f; color: #cfe8ff; }
+  `;
+
+  function create(handlers) {
+    const host = document.createElement('div');
+    host.id = 'sca-host';
+    host.style.cssText =
+      'position:fixed;z-index:2147483000;right:0;bottom:0;width:0;height:0';
+    document.documentElement.appendChild(host);
+    const root = host.attachShadow({ mode: 'open' });
+
+    const style = document.createElement('style');
+    style.textContent = STYLE;
+    root.appendChild(style);
+
+    const panel = document.createElement('div');
+    panel.className = 'panel';
+    panel.innerHTML = `
+      <div class="hdr">
+        <span class="dot"></span>
+        <span class="title">Stepchess Auto</span>
+        <span class="status">ожидание</span>
+        <button class="stopbtn" data-act="stop" disabled title="Остановить авторешение (Esc)">■ Стоп</button>
+        <button class="icon-btn" data-act="collapse" title="Свернуть">–</button>
+        <button class="icon-btn" data-act="close" title="Скрыть панель">×</button>
+      </div>
+      <div class="body">
+        <div class="top">
+          <div class="board"></div>
+          <div class="meta">
+            <div class="kv"><span class="k">Ход</span><span class="v" data-f="turn">—</span></div>
+            <div class="kv"><span class="k">Оценка</span><span class="v" data-f="eval">—</span></div>
+            <div class="kv"><span class="k">Глубина</span><span class="v" data-f="depth">—</span></div>
+            <div class="kv"><span class="k">Найдено</span><span class="v" data-f="elapsed">—</span></div>
+            <div class="kv"><span class="k">Сыграно</span><span class="v" data-f="ply">—</span></div>
+            <div class="kv"><span class="k">Движок</span><span class="v" data-f="engine">—</span></div>
+          </div>
+        </div>
+        <div class="btns">
+          <button class="b primary wide" data-act="toggle">▶ Авторешение</button>
+          <button class="b" data-act="step">Ход</button>
+          <button class="b" data-act="analyze">Анализ</button>
+          <button class="b next wide" data-act="next" disabled>Далее ▶</button>
+          <button class="b primary wide" data-act="start-exam" hidden>Старт КР</button>
+        </div>
+        <div class="banner" data-f="banner">готов</div>
+        <div class="pv">
+          <div class="pv-head"><span>Ходы по Stockfish</span></div>
+          <ol></ol>
+        </div>
+        <div class="log"></div>
+      </div>
+    `;
+    root.appendChild(panel);
+
+    const $ = (sel) => panel.querySelector(sel);
+    const $$ = (sel) => Array.from(panel.querySelectorAll(sel));
+
+    // ---- доска ----
+    const boardEl = $('.board');
+    const cells = [];
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) {
+        const cell = document.createElement('div');
+        cell.className = 'sq ' + ((row + col) % 2 === 0 ? 'light' : 'dark');
+        const g = document.createElement('span');
+        g.className = 'g';
+        cell.appendChild(g);
+        boardEl.appendChild(cell);
+        cells.push({ cell, g, row, col });
+      }
+    }
+
+    let lastKey = null;
+    let lastFen = null;
+    let lastHl = '';
+    let lastOrient = 'white';
+
+    function drawBoard(view) {
+      const fen = view.fen || '';
+      const hl = view.highlight || '';
+      const orient = view.orientation === 'black' ? 'black' : 'white';
+      const key = fen + '|' + orient + '|' + hl;
+      if (key === lastKey) return;
+      lastKey = key;
+      lastFen = fen;
+      lastHl = hl;
+      lastOrient = orient;
+
+      // для тестов/отладки: чем именно нарисована доска
+      boardEl.dataset.fen = fen;
+      boardEl.dataset.orient = orient;
+
+      const grid = fenToGrid(fen);
+      const [hlFrom, hlTo] = (hl || '').split('-');
+
+      for (const c of cells) {
+        const sq = squareName(c.row, c.col, orient);
+        const piece = (grid && grid[sq]) || '';
+        c.g.textContent = GLYPH[piece] || '';
+        c.g.className = 'g' + (piece ? (piece === piece.toUpperCase() ? ' w' : ' b') : '');
+        c.cell.classList.toggle('hl', !!hlFrom && sq === hlFrom);
+        c.cell.classList.toggle('hl-dest', !!hlTo && sq === hlTo);
+      }
+    }
+
+    // FEN -> { 'e4': 'P', ... } в алгебраических координатах.
+    // Ориентация доски здесь НЕ применяется: FEN всегда читается от 8-й горизонтали
+    // слева направо, а переворот делает squareName() при отрисовке.
+    function fenToGrid(fen) {
+      const placement = (fen || '').split(' ')[0];
+      if (!placement) return null;
+      const rows = placement.split('/');
+      if (rows.length !== 8) return null;
+      const out = {};
+      rows.forEach((rowStr, rowIdx) => {
+        let col = 0;
+        for (const ch of rowStr) {
+          if (/[1-8]/.test(ch)) {
+            col += parseInt(ch, 10);
+            continue;
+          }
+          out[FILES[col] + (8 - rowIdx)] = ch;
+          col++;
+        }
+      });
+      return out;
+    }
+
+    function squareName(row, col, orient) {
+      const isWhite = orient !== 'black';
+      const file = isWhite ? col : 7 - col;
+      const rank = isWhite ? 8 - row : row + 1;
+      return FILES[file] + rank;
+    }
+
+    // ---- события ----
+    panel.addEventListener('mousedown', (e) => e.stopPropagation(), false);
+    panel.addEventListener('click', (e) => {
+      const btn = e.target.closest && e.target.closest('[data-act]');
+      if (!btn) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const act = btn.getAttribute('data-act');
+      if (act === 'collapse') {
+        panel.classList.toggle('collapsed');
+        btn.textContent = panel.classList.contains('collapsed') ? '+' : '–';
+        return;
+      }
+      if (act === 'close') {
+        host.remove();
+        handlers.onClose && handlers.onClose();
+        return;
+      }
+      if (act === 'toggle') handlers.onToggle && handlers.onToggle();
+      else if (act === 'stop') handlers.onStop && handlers.onStop();
+      else if (act === 'step') handlers.onStep && handlers.onStep();
+      else if (act === 'analyze') handlers.onAnalyze && handlers.onAnalyze();
+      else if (act === 'next') handlers.onNext && handlers.onNext();
+      else if (act === 'start-exam') handlers.onStartExam && handlers.onStartExam();
+    });
+
+    // ---- перетаскивание ----
+    let drag = null;
+    $('.hdr').addEventListener('mousedown', (e) => {
+      if (e.target.closest('[data-act]')) return;
+      const r = panel.getBoundingClientRect();
+      drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+      e.preventDefault();
+      document.addEventListener('mousemove', onDragMove, true);
+      document.addEventListener('mouseup', onDragEnd, true);
+    });
+    function onDragMove(e) {
+      if (!drag) return;
+      const r = panel.getBoundingClientRect();
+      let left = e.clientX - drag.dx;
+      let top = e.clientY - drag.dy;
+      left = Math.max(4, Math.min(window.innerWidth - r.width - 4, left));
+      top = Math.max(4, Math.min(window.innerHeight - r.height - 4, top));
+      panel.style.left = left + 'px';
+      panel.style.top = top + 'px';
+      panel.style.right = 'auto';
+      panel.style.bottom = 'auto';
+    }
+    function onDragEnd() {
+      drag = null;
+      document.removeEventListener('mousemove', onDragMove, true);
+      document.removeEventListener('mouseup', onDragEnd, true);
+      keepInView();
+    }
+
+    // Панель не должна уезжать за край экрана (важно на низких окнах:
+    // шапка с кнопкой «Стоп» обязана оставаться видимой).
+    function keepInView() {
+      requestAnimationFrame(() => {
+        const r = panel.getBoundingClientRect();
+        const margin = 6;
+        if (r.top >= margin && r.bottom <= window.innerHeight - margin) return;
+        const left = Math.max(
+          margin,
+          Math.min(window.innerWidth - r.width - margin, r.left),
+        );
+        const top = Math.max(
+          margin,
+          Math.min(window.innerHeight - Math.min(r.height, window.innerHeight - margin * 2) - margin, r.top),
+        );
+        panel.style.left = left + 'px';
+        panel.style.top = top + 'px';
+        panel.style.right = 'auto';
+        panel.style.bottom = 'auto';
+      });
+    }
+
+    window.addEventListener('resize', keepInView);
+
+    // ---- публичное API ----
+    const api = {
+      host,
+      root,
+      panel,
+
+      setStatus(text, kind) {
+        const dot = $('.dot');
+        dot.className = 'dot' + (kind ? ' ' + kind : '');
+        $('.status').textContent = text || '';
+      },
+
+      setRunning(on) {
+        const btn = $('[data-act="toggle"]');
+        btn.textContent = on ? '■ Стоп' : '▶ Авторешение';
+        btn.classList.toggle('primary', !on);
+        btn.classList.toggle('danger', on);
+        // кнопка в шапке всегда на месте, доступна только во время работы
+        const stop = $('[data-act="stop"]');
+        stop.disabled = !on;
+        // во время авторешения не даём запустить параллельный шаг/анализ
+        $('[data-act="step"]').disabled = on;
+        $('[data-act="analyze"]').disabled = on;
+      },
+
+      update(view) {
+        drawBoard(view);
+        const set = (f, v, cls) => {
+          const el = panel.querySelector(`[data-f="${f}"]`);
+          if (!el) return;
+          el.textContent = v == null ? '—' : String(v);
+          if (cls !== undefined) el.className = 'v' + (cls ? ' ' + cls : '');
+        };
+        set('turn', view.turnText);
+        set('eval', view.evalText, view.evalClass);
+        set('depth', view.depthText);
+        set('elapsed', view.elapsedText);
+        set('ply', view.plyText);
+        set('engine', view.engineText);
+
+        // Полоса статуса: всегда одной высоты, поэтому панель не «прыгает».
+        const banner = $('.banner');
+        const solved = !!view.solved;
+        const modeText = view.modeText || '';
+        const siteSan = /^сайт:\s*(.+)$/.exec(modeText);
+        banner.classList.toggle('solved', solved);
+        banner.classList.toggle('site', !solved && !!siteSan);
+        banner.textContent = solved
+          ? view.solvedText || '✔ Задача решена'
+          : siteSan
+            ? 'сайт ждёт: ' + siteSan[1].trim()
+            : modeText === 'решение сайта'
+              ? 'режим: по решению сайта'
+              : modeText
+                ? modeText
+                : 'движок: ' + (view.engineText || 'stockfish');
+
+        // Кнопки в общем слоте: в панели задач — «Далее», в контрольной — «Старт КР»
+        const nextBtn = $('[data-act="next"]');
+        const startBtn = $('[data-act="start-exam"]');
+        nextBtn.hidden = !!view.exam;
+        startBtn.hidden = !view.exam;
+        nextBtn.disabled = !view.canNext;
+        startBtn.disabled = !view.canStartExam;
+
+        const ol = $('.pv ol');
+        if (view.lines && view.lines.length !== ol.__n) {
+          ol.innerHTML = '';
+          ol.__n = view.lines.length;
+        }
+        if (view.lines) {
+          view.lines.forEach((line, i) => {
+            let li = ol.children[i];
+            if (!li) {
+              li = document.createElement('li');
+              ol.appendChild(li);
+            }
+            li.className = (i === 0 ? 'best' : '') + (line.site ? ' site' : '');
+            li.innerHTML =
+              `<span class="san"></span> <span class="sc"></span> ` +
+              `<span class="cont"></span>`;
+            li.children[0].textContent = line.san || line.uci || '';
+            li.children[1].textContent = line.scoreText || '';
+            li.children[2].textContent = line.cont || '';
+          });
+        }
+
+        keepInView();
+      },
+
+      log(msg) {
+        const box = $('.log');
+        const line = document.createElement('div');
+        line.textContent = msg;
+        box.insertBefore(line, box.firstChild);
+        while (box.children.length > 4) box.removeChild(box.lastChild);
+      },
+    };
+
+    handlers.__api = api;
+    return api;
+  }
+
+  window.SCAPanel = { create };
+})();

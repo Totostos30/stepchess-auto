@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="popup.css" />
+    <title>Stepchess Auto-Solver</title>
+  </head>
+  <body>
+    <header>
+      <span class="logo">♟</span>
+      <div>
+        <div class="t">Stepchess Auto-Solver</div>
+        <div class="s">Stockfish WASM · один ход за раз</div>
+      </div>
+    </header>
+
+    <section class="grid">
+      <label>
+        Время на ход, мс
+        <input id="movetime" type="number" min="50" max="3000" step="10" />
+      </label>
+      <label>
+        Макс. глубина
+        <input id="maxDepth" type="number" min="4" max="30" step="1" />
+      </label>
+      <label>
+        MultiPV (поиск)
+        <input id="multipv" type="number" min="1" max="8" step="1" />
+      </label>
+      <label>
+        MultiPV (перебор)
+        <input id="retryMultipv" type="number" min="2" max="8" step="1" />
+      </label>
+      <label>
+        Пауза перед ходом, мс
+        <input id="moveDelay" type="number" min="0" max="5000" step="50" />
+      </label>
+      <label>
+        Режим
+        <select id="mode">
+          <option value="stockfish">Stockfish (анализ)</option>
+          <option value="site">По решению сайта</option>
+        </select>
+      </label>
+    </section>
+
+    <section class="checks">
+      <label><input id="trustSite" type="checkbox" /> Сверять ход с решением сайта (без ошибок)</label>
+      <label><input id="strictControl" type="checkbox" /> В контрольной: только подтверждённые ходы</label>
+      <label><input id="autoStartExam" type="checkbox" /> Начинать контрольную автоматически</label>
+      <label><input id="autoNext" type="checkbox" /> Авто-переход «Далее»</label>
+      <label><input id="autoResume" type="checkbox" /> Продолжать на следующей задаче</label>
+      <label><input id="apiMoves" type="checkbox" /> Ход через API страницы (быстрее)</label>
+      <label><input id="showPanel" type="checkbox" /> Показывать панель на странице</label>
+    </section>
+
+    <footer>
+      <button id="save">Сохранить</button>
+      <span id="hint"></span>
+    </footer>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
