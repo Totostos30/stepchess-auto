@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "Stepchess Auto-Solver",
+  "version": "0.1.0",
+  "description": "Автоматическое решение шахматных задач на stepchess.ru с помощью Stockfish (WASM). Клик по фигуре, клик по клетке — как человек.",
+  "minimum_chrome_version": "111",
+  "permissions": ["storage", "offscreen"],
+  "host_permissions": ["*://stepchess.ru/*", "*://*.stepchess.ru/*"],
+  "background": {
+    "service_worker": "background/service-worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://stepchess.ru/*"],
+      "js": ["content/bridge.js"],
+      "world": "MAIN",
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": ["*://stepchess.ru/*"],
+      "js": ["content/ui.js", "content/content.js"],
+      "world": "ISOLATED",
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "Stepchess Auto-Solver"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; worker-src 'self'"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}
