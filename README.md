@@ -1,8 +1,15 @@
 # Stepchess Auto-Solver (Chromium / MV3)
 
-Расширение решает шахматные задачи на **stepchess.ru** с помощью **Stockfish 19 (WASM)**.
-Логика — «один ход за раз»: проанализировал позицию → сделал ход → дождался ответа сайта →
-проанализировал новую позицию. Никаких расчётов на несколько своих ходов вперёд.
+[![Release](https://img.shields.io/github/v/release/Totostos30/stepchess-auto?label=release)](https://github.com/Totostos30/stepchess-auto/releases/latest)
+[![License](https://img.shields.io/github/license/Totostos30/stepchess-auto)](LICENSE)
+
+**Скачать установщик:** [последний релиз](https://github.com/Totostos30/stepchess-auto/releases/latest) →
+`StepchessAutoSolver-<версия>-setup.zip`.
+
+Расширение решает шахматные задачи и контрольные работы на **stepchess.ru** с помощью
+**Stockfish 19 (WASM)**. Логика — «один ход за раз»: проанализировал позицию → сделал ход →
+дождался ответа сайта → проанализировал новую позицию. Никаких расчётов на несколько своих
+ходов вперёд.
 
 ---
 
