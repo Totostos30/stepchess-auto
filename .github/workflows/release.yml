@@ -1,0 +1,54 @@
+name: Release
+
+# Релиз собирается автоматически по пушу тега вида v0.1.2.
+# Использует встроенный GITHUB_TOKEN — личный токен не нужен.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Проверить архив установщика
+        run: |
+          ls -lh dist/
+          test -f dist/*.zip || (echo "нет zip в dist/" && exit 1)
+
+      - name: Создать релиз с архивом
+        uses: softprops/action-gh-release@v2
+        with:
+          # имя файла и номер версии берутся из тега
+          name: Stepchess Auto-Solver ${{ github.ref_name }}
+          files: dist/StepchessAutoSolver-*-setup.zip
+          fail_on_unmatched_files: true
+          body: |
+            Расширение для авторешения задач и контрольных работ на stepchess.ru.
+
+            ### Установка (Windows, 3 шага)
+            1. Скачайте архив `StepchessAutoSolver-*-setup.zip` из раздела Assets ниже и распакуйте.
+            2. Запустите `StepchessAutoSetup.exe`, выберите браузер и нажмите «Установить».
+            3. В открывшемся браузере: `Ctrl+V` → `Enter` (адрес уже в буфере),
+               включите «Режим разработчика» (Developer mode),
+               нажмите «Загрузить распакованное» (Load unpacked) и выберите папку
+               `StepchessAutoSolver` из окна установщика.
+
+            Подробная инструкция: `installer/УСТАНОВКА.md` в репозитории.
+
+            ### Что внутри
+            * Панель на странице задачи: мини-доска, оценка, список ходов Stockfish, лог.
+            * Кнопки «Авторешение», «Ход», «Анализ», «■ Стоп» (или `Esc`).
+            * Контрольные работы: ход берётся из решения сайта, движок не используется —
+              одна ошибка в КР стоит всей работы.
+            * Stockfish 19 (WASM, NNUE) внутри расширения, интернет для анализа не нужен.
+
+            Chrome/Edge не разрешают ставить расширения в обход магазина — поэтому шаг 3
+            делается руками (два клика). Это политика браузеров, а не ограничение установщика.
