@@ -25,7 +25,7 @@ using Microsoft.Win32;
 static class Program
 {
     public const string AppName = "Stepchess Auto-Solver";
-    public const string AppVersion = "0.2.1";
+    public const string AppVersion = "0.2.2";
 
     // само расширение: <профиль пользователя>\StepchessAutoSolver (manifest.json прямо в папке).
     // Путь считается на КАЖДОЙ машине из Environment.SpecialFolder.UserProfile —

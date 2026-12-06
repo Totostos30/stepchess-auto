@@ -140,6 +140,11 @@
   .camp-list { max-height: 150px; overflow: auto; border: 1px solid #30363d; border-radius: 7px; padding: 5px; }
   .camp-list label { display: flex; gap: 6px; align-items: center; padding: 2px 3px; border-radius: 5px; cursor: pointer; font-size: 11.5px; }
   .camp-list label:hover { background: #21262d; }
+  .camp-group { margin: 6px 0 3px; color: #6e7681; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+  .camp-course .n { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .camp-course select { flex: 0 0 auto; margin-left: 6px; background: #21262d; color: #e6edf3;
+    border: 1px solid #30363d; border-radius: 5px; padding: 1px 3px; font-size: 10.5px; }
+  .camp-course select[hidden] { display: none; }
   .camp-opts { display: flex; flex-direction: column; gap: 5px; margin-top: 7px; }
   .camp-opts label { display: flex; gap: 6px; align-items: center; color: #c9d1d9; font-size: 11.5px; }
   .camp-opts input[type=number] { width: 46px; background: #21262d; color: #e6edf3;
@@ -185,7 +190,6 @@
           <div data-camp-launcher hidden>
             <div class="camp-list" data-camp-list></div>
             <div class="camp-opts">
-              <label>Уровней: первые <input type="number" min="1" max="20" value="1" data-camp-levels></label>
               <label><input type="checkbox" data-camp-controls> контрольные после уровня</label>
               <label>Темп
                 <select data-camp-tempo>
@@ -338,6 +342,16 @@
       else if (act === 'start-exam') handlers.onStartExam && handlers.onStartExam();
       else if (act === 'camp-start') handlers.onCampaignStart && handlers.onCampaignStart(readCampOptions());
       else if (act === 'camp-stop') handlers.onCampaignStop && handlers.onCampaignStop();
+    });
+
+    // отметили курс — подгружаем его уровни и показываем выбор
+    panel.addEventListener('change', (e) => {
+      const cb = e.target.closest && e.target.closest('[data-camp-course]');
+      if (!cb) return;
+      const id = cb.getAttribute('data-camp-course');
+      const sel = panel.querySelector('[data-camp-levels-for="' + id + '"]');
+      if (sel) sel.hidden = !cb.checked;
+      if (cb.checked && handlers.onCampaignToggleCourse) handlers.onCampaignToggleCourse(id);
     });
 
     // ---- перетаскивание ----
@@ -507,22 +521,57 @@
 
           const list = $('[data-camp-list]');
           list.innerHTML = '';
-          const selected = view.selected || [];
-          for (const c of view.courses || []) {
-            const label = document.createElement('label');
-            label.innerHTML = '<input type="checkbox"><span></span>';
-            const cb = label.querySelector('input');
-            cb.setAttribute('data-camp-course', c.id);
-            cb.checked = selected.indexOf(c.id) !== -1;
-            label.querySelector('span').textContent = c.title;
-            list.appendChild(label);
+          const selected = {};
+          for (const s of view.selected || []) {
+            if (s && s.id != null) selected[String(s.id)] = s.levels;
           }
+          const levelsFor = view.levelsFor || {};
+
+          const drawCourse = function (c) {
+            const label = document.createElement('label');
+            label.className = 'camp-course';
+            label.innerHTML =
+              '<input type="checkbox" data-camp-course><span class="n"></span>' +
+              '<select class="camp-lv" data-camp-levels-for hidden><option value="all">все</option></select>';
+            const cb = label.querySelector('input');
+            const id = String(c.id);
+            cb.setAttribute('data-camp-course', id);
+            cb.checked = selected[id] !== undefined;
+            label.querySelector('.n').textContent = c.title;
+
+            const sel = label.querySelector('select');
+            sel.setAttribute('data-camp-levels-for', id);
+            const cnt = levelsFor[id] | 0;
+            if (cnt > 0) {
+              for (let i = 1; i <= cnt; i++) {
+                const o = document.createElement('option');
+                o.value = String(i);
+                o.textContent = 'Ур. ' + i;
+                sel.appendChild(o);
+              }
+              const want = selected[id];
+              sel.value = want === 'all' ? 'all' : String(Math.min(cnt, want | 0 || 1));
+            }
+            sel.hidden = !cb.checked;
+            list.appendChild(label);
+          };
+
+          const groups = view.groups && view.groups.length ? view.groups : [{ title: '', courses: view.courses || [] }];
+          for (const g of groups) {
+            if (g.title) {
+              const head = document.createElement('div');
+              head.className = 'camp-group';
+              head.textContent = g.title + ' · ' + (g.courses || []).length;
+              list.appendChild(head);
+            }
+            for (const c of g.courses || []) drawCourse(c);
+          }
+
           const o = view.options || {};
-          $('[data-camp-levels]').value = o.levelsCount || 1;
           $('[data-camp-controls]').checked = !!o.solveControls;
           $('[data-camp-tempo]').value = o.tempo || 'human';
           $('[data-camp-resolve]').checked = o.resolveNotPerfect !== false;
-          $('[data-camp-start]').disabled = !(view.courses && view.courses.length);
+          $('[data-camp-start]').disabled = !list.querySelector('[data-camp-course]');
           return;
         }
 
@@ -542,6 +591,10 @@
       readCampaignOptions() {
         return readCampOptions();
       },
+
+      setCourseLevels(courseId, count, titles) {
+        setCourseLevels(courseId, count, titles);
+      },
       log(msg) {
         const box = $('.log');
         const line = document.createElement('div');
@@ -552,17 +605,50 @@
     };
 
     function readCampOptions() {
-      const picked = [];
+      const courses = [];
       for (const cb of panel.querySelectorAll('[data-camp-course]')) {
-        if (cb.checked) picked.push(cb.getAttribute('data-camp-course'));
+        if (!cb.checked) continue;
+        const id = cb.getAttribute('data-camp-course');
+        const sel = panel.querySelector('[data-camp-levels-for="' + id + '"]');
+        let levels = 1;
+        if (sel && !sel.hidden && sel.value) {
+          levels = sel.value === 'all' ? 'all' : (parseInt(sel.value, 10) || 1);
+        }
+        courses.push({ id: id, levels: levels });
       }
       return {
-        courses: picked,
-        levelsCount: Math.max(1, parseInt($('[data-camp-levels]').value, 10) || 1),
+        courses: courses,
         solveControls: $('[data-camp-controls]').checked,
         tempo: $('[data-camp-tempo]').value,
         resolveNotPerfect: $('[data-camp-resolve]').checked,
       };
+    }
+
+    function setCourseLevels(courseId, count, titles) {
+      const sel = panel.querySelector('[data-camp-levels-for="' + courseId + '"]');
+      if (!sel) return;
+      const prev = sel.value;
+      sel.innerHTML = '';
+
+      const all = document.createElement('option');
+      all.value = 'all';
+      all.textContent = 'все';
+      sel.appendChild(all);
+
+      const n = Math.max(0, count | 0);
+      for (let i = 1; i <= n; i++) {
+        const o = document.createElement('option');
+        o.value = String(i);
+        o.textContent = (titles && titles[i - 1]) || ('Ур. ' + i);
+        sel.appendChild(o);
+      }
+      sel.hidden = !sel.parentElement.querySelector('[data-camp-course]').checked;
+      sel.disabled = false;
+      if (n > 0) {
+        sel.value = prev && prev !== 'all' && (parseInt(prev, 10) || 0) <= n ? prev : String(Math.min(1, n));
+      } else {
+        sel.value = 'all';
+      }
     }
 
     handlers.__api = api;

@@ -238,8 +238,8 @@
     return levels;
   }
 
-  function parseSyllabus() {
-    const root = document.getElementById('course_syllabus') || document;
+  function parseSyllabus(rootArg) {
+    const root = rootArg || document.getElementById('course_syllabus') || document;
     // на живой странице могут одновременно присутствовать обе разметки —
     // берём ту, где распозналось больше уроков
     const modern = root.querySelector('.syllabus__row') ? parseSyllabusModern(root) : [];
@@ -410,6 +410,83 @@
   // M3–M5: движок кампании (навигация, прогресс, темп, отчёт при сбое)
   // ==========================================================================
 
+  // ---- каталог: курсы лежат в четырёх разделах сайта ----
+  const SECTIONS = [
+    { title: 'Тактика', url: '/tactic' },
+    { title: 'Дебюты', url: '/debut' },
+    { title: 'Эндшпиль', url: '/ending' },
+    { title: 'Для начинающих', url: '/beginner' },
+  ];
+
+  const K_COURSES = 'sca:courses';
+  const K_LEVELS = 'sca:levels';
+  const COURSES_TTL = 12 * 60 * 60 * 1000;
+  const LEVELS_TTL = 7 * 24 * 60 * 60 * 1000;
+
+  async function fetchDoc(url) {
+    const res = await fetch(url, { credentials: 'same-origin' });
+    if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + url);
+    const html = await res.text();
+    return new DOMParser().parseFromString(html, 'text/html');
+  }
+
+  // все курсы всех разделов (с кэшем)
+  async function loadAllCourses(force) {
+    const cached = await storageGet(K_COURSES);
+    if (!force && cached && cached.at && Date.now() - cached.at < COURSES_TTL && cached.groups) {
+      return cached.groups;
+    }
+    const groups = [];
+    const seen = {};
+    for (const s of SECTIONS) {
+      try {
+        const doc = await fetchDoc(s.url);
+        const list = parseCourseList(doc).filter(function (c) {
+          if (seen[c.id]) return false;
+          seen[c.id] = true;
+          return true;
+        });
+        if (list.length) groups.push({ title: s.title, url: s.url, courses: list });
+      } catch (e) {
+        logAction({ stats: {}, lastActions: [], queue: [], cursor: {}, options: {}, state: {} }, 'каталог ' + s.url + ': ' + ((e && e.message) || e));
+      }
+    }
+    if (groups.length) await storageSet(K_COURSES, { at: Date.now(), groups: groups });
+    return groups;
+  }
+
+  // сколько уровней в курсе (с кэшем)
+  async function ensureLevels(courseId) {
+    const id = String(courseId);
+    const cache = (await storageGet(K_LEVELS)) || {};
+    const hit = cache[id];
+    if (hit && hit.at && Date.now() - hit.at < LEVELS_TTL) {
+      uiSetLevels(id, hit.count, hit.titles);
+      return hit;
+    }
+    try {
+      const doc = await fetchDoc('/course/' + id);
+      const levels = parseSyllabus(doc.getElementById('course_syllabus') || doc);
+      const info = {
+        at: Date.now(),
+        count: levels.length,
+        titles: levels.map(function (l) { return l.title; }),
+      };
+      cache[id] = info;
+      await storageSet(K_LEVELS, cache);
+      uiSetLevels(id, info.count, info.titles);
+      return info;
+    } catch (e) {
+      uiSetLevels(id, 0, []);
+      return { count: 0, titles: [] };
+    }
+  }
+
+  function uiSetLevels(courseId, count, titles) {
+    if (window.SCA_UI && window.SCA_UI.setCourseLevels) {
+      window.SCA_UI.setCourseLevels(String(courseId), count, titles || []);
+    }
+  }
   function nowTick() { return Date.now(); }
 
   function rr(min, max) { return min + Math.random() * (max - min); }
@@ -558,7 +635,23 @@
     try {
       if (window.SCA_SOLVER && window.SCA_SOLVER.stop) window.SCA_SOLVER.stop('кампания остановлена');
     } catch (e) {}
-    await paintCampaign();
+
+    if (opts && opts.error) {
+      // при сбое оставляем объяснение и (если скачался) отметку про лог
+      uiSet({
+        mode: 'progress',
+        title: 'Кампания остановлена',
+        meta: '',
+        percent: null,
+        barText: reason + (dl && dl.ok ? ' · лог скачан' : ''),
+        canStop: false,
+      });
+      return;
+    }
+
+    // обычная остановка — сразу возвращаем выбор тем
+    uiSet(null);
+    setTimeout(function () { go('/tactic'); }, 300);
   }
 
   // ----------------------------------------------------------------- курс
@@ -574,7 +667,7 @@
       levels = api.parseSyllabus();
     }
     if (!levels || !levels.length) {
-      return stopCampaign('не нашёл программу курса на странице ' + location.pathname, { report: true });
+      return stopCampaign('не нашёл программу курса на странице ' + location.pathname, { report: true, error: true });
     }
     logAction(c, 'курс ' + course.courseId + ': уровней ' + levels.length);
 
@@ -630,7 +723,10 @@
   }
 
   function knowLevelsCount(c, levels) {
-    const want = c.options.levelsMode === 'all' ? levels.length : (c.options.levelsCount || 1);
+    const q = currentCourse(c) || {};
+    const want = q.levelsCount === 'all'
+      ? levels.length
+      : ((q.levelsCount | 0) || (c.options.levelsCount | 0) || 1);
     return Math.min(want, levels.length);
   }
 
@@ -652,7 +748,9 @@
     c.stopReason = reason;
     logAction(c, 'ГОТОВО: ' + reason);
     await save(c);
-    await paintCampaign();
+    // без уведомления о завершении — сразу показываем выбор тем заново
+    uiSet(null);
+    setTimeout(function () { go('/tactic'); }, 600);
   }
 
   // ------------------------------------------------------------------ урок
@@ -757,7 +855,7 @@
     await paintCampaign();
 
     if (!passed && c.options.stopOnControlFail !== false) {
-      return stopCampaign('контрольная провалена: ' + taskId);
+      return stopCampaign('контрольная провалена: ' + taskId, { error: true });
     }
     await save(c);
     return backToCourse(c);
@@ -821,7 +919,7 @@
       c.stats.errors = (c.stats.errors | 0) + 1;
       logAction(c, 'сбой шага: ' + ((e && e.message) || e));
       await save(c);
-      if (c.stats.errors >= 3) return stopCampaign('три сбоя подряд: ' + ((e && e.message) || e));
+      if (c.stats.errors >= 3) return stopCampaign('три сбоя подряд: ' + ((e && e.message) || e), { error: true });
     }
   }
 
@@ -915,27 +1013,48 @@
     });
   }
 
-  // вид «запуск» на /tactic
-  async function paintLauncher(courses) {
+  // вид «запуск»: все разделы (тактика / дебюты / эндшпиль / для начинающих)
+  async function paintLauncher() {
+    const groups = await loadAllCourses();
     const c = await api.getCampaign();
-    const selected = c && c.queue ? c.queue.map(function (q) { return String(q.courseId); }) : [];
+    const finished = !!c && !c.active;
+    const selected = (!finished && c && c.queue)
+      ? c.queue.map(function (q) { return { id: String(q.courseId), levels: q.levelsCount || 1 }; })
+      : [];
+    const cache = (await storageGet(K_LEVELS)) || {};
+    const levelsFor = {};
+    for (const id in cache) levelsFor[id] = cache[id].count;
+
+    const total = groups.reduce(function (a, g) { return a + g.courses.length; }, 0);
     uiSet({
       mode: 'launcher',
       title: 'Прохождение курсов',
-      meta: courses.length + ' курсов',
-      courses: courses,
+      meta: total + ' тем · ' + groups.length + ' разд.',
+      groups: groups,
       selected: selected,
-      options: (c && c.options) || { levelsCount: 1, tempo: 'human', solveControls: false, resolveNotPerfect: true },
+      levelsFor: levelsFor,
+      options: (c && c.options) || { tempo: 'human', solveControls: false, resolveNotPerfect: true },
     });
   }
 
-  // запуск из панели: opts = { courses:[id], levelsCount, solveControls, tempo, resolveNotPerfect }
+  // запуск из панели: opts = { courses:[{id,levels}], solveControls, tempo, resolveNotPerfect }
   async function startFromUI(opts) {
-    const courses = parseCourseList();
-    const byId = {};
-    for (const c of courses) byId[String(c.id)] = c.title;
-    const picked = ((opts && opts.courses) || []).map(function (id) {
-      return { courseId: String(id), title: byId[String(id)] || String(id) };
+    const groups = await loadAllCourses();
+    const map = {};
+    for (const g of groups) {
+      for (const c of g.courses) map[String(c.id)] = { title: c.title, section: g.title };
+    }
+
+    const picked = ((opts && opts.courses) || []).map(function (item) {
+      const id = String(item && item.id != null ? item.id : item);
+      const lv = item && item.levels != null ? item.levels : 1;
+      const meta = map[id] || {};
+      return {
+        courseId: id,
+        title: meta.title || id,
+        section: meta.section || '',
+        levelsCount: lv === 'all' ? 'all' : Math.max(1, lv | 0 || 1),
+      };
     });
     if (!picked.length) return { ok: false, error: 'не выбран ни один курс' };
 
@@ -944,12 +1063,11 @@
       active: true,
       startedAt: Date.now(),
       options: {
-        levelsMode: 'count',
-        levelsCount: Math.max(1, (opts && opts.levelsCount) | 0 || 1),
         solveControls: !!(opts && opts.solveControls),
         resolveNotPerfect: !(opts && opts.resolveNotPerfect === false),
         tempo: (opts && opts.tempo) || 'human',
         maxPuzzlesPerLesson: 0,
+        levelsCount: 1,
       },
       queue: picked,
       cursor: { courseIdx: 0, levelIdx: 0, lessonIdx: 0, phase: 'course' },
@@ -973,22 +1091,19 @@
   api.moveDelayForTempo = moveDelayForTempo;
   api.paintCampaign = paintCampaign;
   api.startFromUI = startFromUI;
+  api.ensureLevels = ensureLevels;
+  api.loadAllCourses = loadAllCourses;
 
   // ---------------------------------------------------------------- boot
 
   async function boot() {
     const kind = pageKind();
     if (kind === 'tactic') {
-      const courses = parseCourseList();
-      if (courses.length) await paintLauncher(courses);
+      await paintLauncher();
       return;
     }
     const c = await api.getCampaign();
-    if (!c) { uiSet(null); return; }
-    if (!c.active) {
-      if (c.finishedAt) await paintCampaign();
-      return;
-    }
+    if (!c || !c.active) { uiSet(null); return; }
     await paintCampaign();
     await decide();
   }

@@ -213,6 +213,9 @@
     getCampaignOptions: function () {
       return panel && panel.readCampaignOptions ? panel.readCampaignOptions() : null;
     },
+    setCourseLevels: function (id, count, titles) {
+      if (panel && panel.setCourseLevels) panel.setCourseLevels(id, count, titles);
+    },
   };
 
   function mountPanel() {
@@ -243,6 +246,10 @@
         const c = window.__SCA_CAMPAIGN__;
         if (c && c.startFromUI) c.startFromUI(opts);
         else log('модуль кампании не загружен');
+      },
+      onCampaignToggleCourse: (id) => {
+        const c = window.__SCA_CAMPAIGN__;
+        if (c && c.ensureLevels) c.ensureLevels(id);
       },
       onCampaignStop: () => {
         const c = window.__SCA_CAMPAIGN__;
