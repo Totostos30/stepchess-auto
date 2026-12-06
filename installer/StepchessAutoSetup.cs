@@ -27,14 +27,28 @@ static class Program
     public const string AppName = "Stepchess Auto-Solver";
     public const string AppVersion = "0.1.2";
 
-    // само расширение: %USERPROFILE%\StepchessAutoSolver (manifest.json прямо в этой папке)
-    public static string ExtDir
+    // само расширение: <профиль пользователя>\StepchessAutoSolver (manifest.json прямо в папке).
+    // Путь считается на КАЖДОЙ машине из Environment.SpecialFolder.UserProfile —
+    // на другом компьютере (другое имя, кириллица, пробелы, профиль на другом диске)
+    // подставится его собственный путь.
+    private static string _extDir;
+
+    public static string DefaultExtDir
     {
         get
         {
             return Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                 "StepchessAutoSolver");
+        }
+    }
+
+    public static string ExtDir
+    {
+        get
+        {
+            if (_extDir == null) _extDir = DefaultExtDir;
+            return _extDir;
         }
     }
 
@@ -157,11 +171,30 @@ static class Program
 
     public static void InstallFiles()
     {
-        if (Directory.Exists(ExtDir))
+        try
         {
-            try { Directory.Delete(ExtDir, true); } catch (Exception) { }
+            ExtractTo(ExtDir);
         }
-        Directory.CreateDirectory(ExtDir);
+        catch (Exception)
+        {
+            // защищённый/перенаправленный профиль — уходим в служебную папку
+            string fallback = Path.Combine(BaseDir, "extension");
+            ExtractTo(fallback);
+            _extDir = fallback;
+        }
+
+        Directory.CreateDirectory(BaseDir);
+        try { File.Copy(SelfExe, InstalledExe, true); } catch (Exception) { }
+        WriteUninstallEntry();
+    }
+
+    static void ExtractTo(string dir)
+    {
+        if (Directory.Exists(dir))
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+        Directory.CreateDirectory(dir);
 
         Assembly asm = Assembly.GetExecutingAssembly();
         using (Stream s = asm.GetManifestResourceStream("payload.zip"))
@@ -173,9 +206,9 @@ static class Program
                 {
                     if (e.FullName.EndsWith("/")) continue;
                     string rel = e.FullName.Replace('/', Path.DirectorySeparatorChar);
-                    string dest = Path.Combine(ExtDir, rel);
-                    string dir = Path.GetDirectoryName(dest);
-                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                    string dest = Path.Combine(dir, rel);
+                    string sub = Path.GetDirectoryName(dest);
+                    if (!string.IsNullOrEmpty(sub)) Directory.CreateDirectory(sub);
                     using (Stream src = e.Open())
                     {
                         using (FileStream dst = File.Create(dest)) src.CopyTo(dst);
@@ -184,14 +217,10 @@ static class Program
             }
         }
 
-        if (!File.Exists(Path.Combine(ExtDir, "manifest.json")))
+        if (!File.Exists(Path.Combine(dir, "manifest.json")))
         {
             throw new InvalidOperationException("после распаковки нет manifest.json");
         }
-
-        Directory.CreateDirectory(BaseDir);
-        try { File.Copy(SelfExe, InstalledExe, true); } catch (Exception) { }
-        WriteUninstallEntry();
     }
 
     static void WriteUninstallEntry()
@@ -290,10 +319,30 @@ class BrowserInfo
     public string Name;
     public string Path;
     public string Url;
+    public int Major;
 
     public BrowserInfo(string key, string name, string path, string url)
     {
         Key = key; Name = name; Path = path; Url = url;
+        Major = MajorVersion(path);
+    }
+
+    // Версия браузера: расширению нужен Chromium 111+ (content script в world:MAIN).
+    public static int MajorVersion(string path)
+    {
+        try
+        {
+            FileVersionInfo v = FileVersionInfo.GetVersionInfo(path);
+            string s = v.FileVersion;
+            if (string.IsNullOrEmpty(s)) s = v.ProductVersion;
+            if (string.IsNullOrEmpty(s)) return 0;
+            int dot = s.IndexOf('.');
+            if (dot < 0) dot = s.Length;
+            int major;
+            if (int.TryParse(s.Substring(0, dot), out major)) return major;
+        }
+        catch (Exception) { }
+        return 0;
     }
 
     static string Local(string rel)
@@ -417,6 +466,8 @@ class SetupForm : Form
     private Panel _stepInstall;
     private Panel _stepDone;
     private Label _doneUrl;
+    private TextBox _doneDir;
+    private Label _warn;
 
     public SetupForm(List<BrowserInfo> found)
     {
@@ -537,47 +588,66 @@ class SetupForm : Form
         s1.Text = "1.  Нажмите Ctrl+V, потом Enter    (адрес страницы уже скопирован)";
         s1.AutoSize = true;
         s1.Font = new Font("Segoe UI", 10.5f);
-        s1.Location = new Point(16, 44);
+        s1.Location = new Point(16, 40);
         p.Controls.Add(s1);
 
         Label s2 = new Label();
-        s2.Text = "2.  Включите «Режим разработчика»    (переключатель справа вверху)";
+        s2.Text = "2.  Включите «Режим разработчика» (Developer mode) справа вверху";
         s2.AutoSize = true;
         s2.Font = new Font("Segoe UI", 10.5f);
-        s2.Location = new Point(16, 72);
+        s2.Location = new Point(16, 66);
         p.Controls.Add(s2);
 
         Label s3 = new Label();
-        s3.Text = "3.  Нажмите «Загрузить распакованное» и выберите папку StepchessAutoSolver";
+        s3.Text = "3.  «Загрузить распакованное» (Load unpacked) и выберите папку";
         s3.AutoSize = true;
         s3.Font = new Font("Segoe UI", 10.5f);
-        s3.Location = new Point(16, 100);
+        s3.Location = new Point(16, 92);
         p.Controls.Add(s3);
 
         _doneUrl = new Label();
         _doneUrl.Text = "";
         _doneUrl.AutoSize = true;
         _doneUrl.ForeColor = Color.FromArgb(120, 125, 130);
-        _doneUrl.Location = new Point(16, 136);
+        _doneUrl.Location = new Point(16, 122);
         p.Controls.Add(_doneUrl);
 
-        Label dir = new Label();
-        dir.Text = "Папка: " + Program.ExtDir;
-        dir.AutoSize = true;
-        dir.ForeColor = Color.FromArgb(120, 125, 130);
-        dir.Font = new Font("Consolas", 8.5f);
-        dir.Location = new Point(16, 158);
-        p.Controls.Add(dir);
+        Label dirLabel = new Label();
+        dirLabel.Text = "Папка:";
+        dirLabel.AutoSize = true;
+        dirLabel.ForeColor = Color.FromArgb(120, 125, 130);
+        dirLabel.Location = new Point(16, 148);
+        p.Controls.Add(dirLabel);
+
+        // путь — в поле только для чтения: видно целиком даже при длинном имени,
+        // можно выделить и скопировать; путь всегда свой на каждой машине
+        _doneDir = new TextBox();
+        _doneDir.Text = Program.ExtDir;
+        _doneDir.SetBounds(70, 146, 492, 24);
+        _doneDir.ReadOnly = true;
+        _doneDir.BorderStyle = BorderStyle.FixedSingle;
+        _doneDir.Font = new Font("Consolas", 9f);
+        _doneDir.BackColor = Color.White;
+        p.Controls.Add(_doneDir);
+
+        _warn = new Label();
+        _warn.Text = "";
+        _warn.AutoSize = true;
+        _warn.ForeColor = Color.FromArgb(180, 60, 20);
+        _warn.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+        _warn.Location = new Point(16, 176);
+        _warn.Visible = false;
+        p.Controls.Add(_warn);
 
         Button folder = new Button();
         folder.Text = "Открыть папку";
-        folder.SetBounds(16, 190, 170, 44);
+        folder.SetBounds(16, 204, 170, 44);
         folder.Click += new EventHandler(delegate(object s, EventArgs e) { Program.OpenFolder(); });
         p.Controls.Add(folder);
 
         Button finish = new Button();
         finish.Text = "Готово";
-        finish.SetBounds(198, 190, 130, 44);
+        finish.SetBounds(198, 204, 130, 44);
         finish.FlatStyle = FlatStyle.System;
         finish.Click += new EventHandler(delegate(object s, EventArgs e) { Close(); });
         p.Controls.Add(finish);
@@ -601,6 +671,19 @@ class SetupForm : Form
             Cursor = Cursors.WaitCursor;
             BrowserInfo b = Selected();
             Program.InstallFiles();
+
+            // путь мог измениться (запасная папка) — показываем фактический
+            _doneDir.Text = Program.ExtDir;
+
+            // версию сверяем только у браузеров, где номер = версия Chromium
+            // (у Яндекса/Opera/Vivaldi/Brave своя нумерация — их не проверяем)
+            bool chromiumNumbering = b != null &&
+                (b.Key == "chrome" || b.Key == "edge" || b.Key == "chromium");
+            if (chromiumNumbering && b.Major > 0 && b.Major < 111)
+            {
+                _warn.Text = "Браузер версии " + b.Major + " — нужен 111 или новее. Обновите браузер.";
+                _warn.Visible = true;
+            }
 
             if (b != null)
             {

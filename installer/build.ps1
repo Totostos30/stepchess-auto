@@ -77,8 +77,6 @@ if (-not (Test-Path $exe)) { throw 'компиляция не удалась' }
 $readmeSource = Join-Path $PSScriptRoot 'УСТАНОВКА.txt'
 $readmePath = Join-Path $build 'УСТАНОВКА.txt'
 Copy-Item $readmeSource $readmePath -Force
-$readmePath = Join-Path $build 'УСТАНОВКА.txt'
-[System.IO.File]::WriteAllText($readmePath, $readme, (New-Object System.Text.UTF8Encoding($true)))
 
 $stageDist = Join-Path $build 'dist'
 New-Item -ItemType Directory -Path $stageDist -Force | Out-Null
