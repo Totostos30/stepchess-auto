@@ -524,7 +524,7 @@
       }
 
       if (st.solved) {
-        onSolved(st);
+        await onSolved(st);
         return 'solved';
       }
       if (!st.fen) {
@@ -593,14 +593,14 @@
         S.lastLines = quick.lines;
         render(st, quick, 'по решению сайта', 'run');
 
-        if (settings.moveDelay) await sleep(settings.moveDelay);
+        { const d = await pickMoveDelay(); if (d > 0) await sleep(d); }
         if (S.stopRequested) return 'idle';
 
         log('ход ' + site.san + ' (по решению сайта)');
         const r = await tryMove(st, site.uci);
 
         if (r.result === 'solved') {
-          onSolved(r.state);
+          await onSolved(r.state);
           return 'solved';
         }
         if (r.result === 'accepted') {
@@ -695,7 +695,7 @@
           if (S.stopRequested) break;
           tried.push(line.uci);
 
-          if (settings.moveDelay) await sleep(settings.moveDelay);
+          { const d = await pickMoveDelay(); if (d > 0) await sleep(d); }
           if (S.stopRequested) break;
 
           log(
@@ -707,7 +707,7 @@
           lastResult = r.result;
 
           if (r.result === 'solved') {
-            onSolved(r.state);
+            await onSolved(r.state);
             return 'solved';
           }
           if (r.result === 'accepted') {
@@ -742,7 +742,7 @@
             log('нет реакции на ход');
             const now = r.state || (await getState());
             if (now && now.solved) {
-              onSolved(now);
+              await onSolved(now);
               return 'solved';
             }
             if (now && now.fen === st.fen) continue;
@@ -837,7 +837,7 @@
           idle = 0;
 
           if (st.solved) {
-            onSolved(st);
+            await onSolved(st);
             return;
           }
           // --- контрольная работа ---
@@ -913,7 +913,15 @@
     log('стоп: ' + (reason || ''));
   }
 
-  function onSolved(st) {
+  // API для кампании (campaign.js) и для отладки
+  window.SCA_SOLVER = {
+    start: function () { startSolving(); },
+    stop: function (reason) { stopSolving(reason || 'остановлено'); },
+    startExam: function () { startExamAndSolve(); },
+    isRunning: function () { return S.running; },
+  };
+
+  async function onSolved(st) {
     S.running = false;
     S.stopRequested = true;
     const best = S.lastLines && S.lastLines[0];
@@ -957,11 +965,68 @@
       chrome.runtime.sendMessage({ __sca: 'badge', text: 'OK' }).catch(() => {});
     } catch (_) {}
 
+    // Кампания: сохранить звёзды и отдать управление ей (навигация вместо «Далее»)
+    const handed = await campaignHandoff(st, isControl, passed);
+    if (handed) return;
+
     // В контрольной нет кнопки «Далее» — следующий вопрос включается сам.
     if (settings.autoNext && !isControl) {
       clearTimeout(S.autoNextTimer);
       S.autoNextTimer = setTimeout(() => clickNextAndMaybeContinue(true), 800);
     }
+  }
+
+  // ------------------------------------------------------- связка с кампанией
+
+  async function campaignHandoff(st, isControl, passed) {
+    try {
+      const camp = window.__SCA_CAMPAIGN__;
+      if (!camp || !camp.getCampaign) return false;
+      const c = await camp.getCampaign();
+      if (!c || !c.active) return false;
+
+      if (isControl) {
+        await camp.onControlFinished({ passed: !!passed, taskId: (camp.idsFromUrl() || {}).taskId });
+        return true;
+      }
+
+      const ids = camp.idsFromUrl() || {};
+      const taskId = ids.taskId;
+      const puzzleId = ids.puzzleId;
+      if (!taskId || !puzzleId) return false;
+
+      let stars = 0;
+      try {
+        if (typeof camp.readResultStarsReady === 'function') {
+          stars = await camp.readResultStarsReady(2500);
+        } else {
+          stars = camp.readResultStars();
+        }
+      } catch (_) {}
+      if (stars == null) stars = 0;
+
+      await camp.markSolved(taskId, puzzleId, stars);
+      await camp.onPuzzleSolved({ taskId: taskId, puzzleId: puzzleId, stars: stars });
+      log('кампания: пазл ' + puzzleId + ' → ' + stars + '★');
+      return true;
+    } catch (e) {
+      log('кампания: сбой передачи ' + ((e && e.message) || e));
+      return false;
+    }
+  }
+
+  // задержка между ходами: в кампании — по выбранному темпу, иначе фикс. из настроек
+  async function pickMoveDelay() {
+    try {
+      const camp = window.__SCA_CAMPAIGN__;
+      if (camp && camp.getCampaign) {
+        const c = await camp.getCampaign();
+        if (c && c.active && camp.moveDelayForTempo) {
+          return Math.round(camp.moveDelayForTempo(c.options && c.options.tempo));
+        }
+      }
+    } catch (_) {}
+    return settings.moveDelay | 0;
   }
 
   async function startExamAndSolve() {

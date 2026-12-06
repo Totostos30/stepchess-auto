@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Stepchess Auto-Solver",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Автоматическое решение шахматных задач и контрольных работ на stepchess.ru с помощью Stockfish (WASM). Клик по фигуре, клик по клетке — как человек.",
   "minimum_chrome_version": "111",
   "permissions": ["storage", "offscreen"],

@@ -320,6 +320,34 @@
     return stars;
   }
 
+  // звёзды заполняются анимацией (1→2→3 с паузами ~50 мс), поэтому мало дождаться
+  // первой жёлтой: ждём, пока значение перестанет меняться
+  async function readResultStarsReady(timeoutMs) {
+    const deadline = Date.now() + (timeoutMs || 2500);
+    let seen = null;
+    while (Date.now() < deadline) {
+      if (document.getElementById('stars_modal_container')) {
+        seen = readResultStars();
+        break;
+      }
+      await sleep(100);
+    }
+    if (seen === null) return 0;
+
+    let prev = seen;
+    for (let i = 0; i < 24; i++) {
+      await sleep(120);
+      const cur = readResultStars();
+      if (cur === null) break;
+      if (cur !== prev) {
+        prev = cur;
+        continue;
+      }
+      if (i >= 3) return cur; // три одинаковых подряд ≈ 360 мс стабильности
+    }
+    return prev;
+  }
+
   // ------------------------------------------------------------------ API
 
   const api = {
@@ -329,7 +357,9 @@
     parseCourseList: parseCourseList,
     parseSyllabus: parseSyllabus,
     parsePuzzles: parsePuzzles,
+    parseTaskNav: parseTaskNav,
     readResultStars: readResultStars,
+    readResultStarsReady: readResultStarsReady,
     markSolved: markSolved,
     getSolvedStars: getSolvedStars,
     getIndex: getIndex,
@@ -487,14 +517,489 @@
     }
   }
 
-  // ------------------------------------------------- соседний модуль/статус
+  // ==========================================================================
+  // M3–M5: движок кампании (навигация, прогресс, темп, отчёт при сбое)
+  // ==========================================================================
+
+  function nowTick() { return Date.now(); }
+
+  function rr(min, max) { return min + Math.random() * (max - min); }
+
+  // задержка между ходами по темпу
+  function moveDelayForTempo(tempo) {
+    if (tempo === 'fast') return rr(40, 180);
+    if (tempo === 'normal') return rr(250, 700);
+    // human: большинство «человеческих» пауз + редкие «подумал»
+    if (Math.random() < 0.07) return rr(2000, 4000);
+    return rr(600, 1600);
+  }
+
+  function pageDelayForTempo(tempo) {
+    if (tempo === 'fast') return rr(250, 600);
+    if (tempo === 'normal') return rr(700, 1600);
+    return rr(1200, 2600);
+  }
+
+  function go(url) {
+    try {
+      location.assign(url);
+    } catch (e) {
+      location.href = url;
+    }
+  }
+
+  function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+  function courseKey(courseId, taskId) { return String(courseId) + ':' + String(taskId); }
+
+  function ensureState(c) {
+    if (!c.state) c.state = {};
+    if (!c.state.doneLessons) c.state.doneLessons = {};
+    if (!c.state.totals) c.state.totals = {};
+    if (!c.state.ids) c.state.ids = {};
+    if (!c.state.controls) c.state.controls = {};
+    if (!c.state.perLesson) c.state.perLesson = {};
+    if (!c.lastActions) c.lastActions = [];
+    if (!c.stats) c.stats = { coursesDone: 0, lessonsDone: 0, puzzlesSolved: 0, errors: 0 };
+    if (!c.cursor) c.cursor = { courseIdx: 0, levelIdx: 0, lessonIdx: 0, phase: 'course' };
+    return c;
+  }
+
+  // известные id пазлов темы (запоминаем, когда видели #task_row)
+  function puzzleIdsOf(c, taskId) {
+    ensureState(c);
+    return c.state.ids[String(taskId)] || [];
+  }
+
+  function logAction(c, msg) {
+    ensureState(c);
+    c.lastActions.push({ t: nowTick(), msg: String(msg).slice(0, 300) });
+    if (c.lastActions.length > 120) c.lastActions = c.lastActions.slice(-120);
+  }
+
+  async function save(c) { return api.setCampaign(c); }
+
+  function currentCourse(c) {
+    return c && c.queue ? c.queue[c.cursor.courseIdx] : null;
+  }
+
+  async function solvedStarsOf(taskId, puzzleId) {
+    return api.getSolvedStars(taskId, puzzleId);
+  }
+
+  async function isPuzzlePerfect(taskId, puzzleId) {
+    const s = await solvedStarsOf(taskId, puzzleId);
+    return s !== null && (s | 0) >= 3;
+  }
+
+  async function countPerfect(taskId, ids) {
+    let n = 0;
+    for (const id of ids) {
+      if (await isPuzzlePerfect(taskId, id)) n++;
+    }
+    return n;
+  }
+
+  // ---------------------------------------------------------- отчёт при сбое
+
+  function buildReport(c, reason) {
+    const html = (document.documentElement && document.documentElement.outerHTML) || '';
+    return {
+      reason: reason,
+      at: new Date().toISOString(),
+      url: location.href,
+      title: document.title,
+      ua: navigator.userAgent,
+      options: c.options,
+      cursor: c.cursor,
+      stats: c.stats,
+      queue: c.queue,
+      state: c.state,
+      lastActions: (c.lastActions || []).slice(-60),
+      pageHtml: html,
+    };
+  }
+
+  async function saveReport(c, reason) {
+    const report = buildReport(c, reason);
+    await storageSet('sca:lastReport', report);
+
+    // предлагаем скачать файл (без permissions: blob + <a download>)
+    try {
+      const text = 'URL: ' + report.url + '\n' + 'REASON: ' + report.reason + '\n' +
+        'AT: ' + report.at + '\n\n=== последние действия ===\n' +
+        report.lastActions.map((a) => new Date(a.t).toLocaleTimeString() + '  ' + a.msg).join('\n') +
+        '\n\n=== состояние ===\n' + JSON.stringify({
+          options: report.options, cursor: report.cursor, stats: report.stats,
+          queue: report.queue, state: report.state,
+        }, null, 2) +
+        '\n\n=== HTML страницы ===\n' + report.pageHtml;
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'stepchess-campaign-log-' + new Date().toISOString().replace(/[:.]/g, '-') + '.txt';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        URL.revokeObjectURL(a.href);
+        a.remove();
+      }, 5000);
+      return { ok: true, file: a.download };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  }
+
+  // ------------------------------------------------------------- остановка
+
+  let stopping = false;
+
+  async function stopCampaign(reason, opts) {
+    if (stopping) return;
+    stopping = true;
+    const c = await api.getCampaign();
+    if (!c) return;
+    ensureState(c);
+    c.active = false;
+    c.finishedAt = nowTick();
+    c.stopReason = reason;
+    logAction(c, 'СТОП: ' + reason);
+    await save(c);
+    const dl = (opts && opts.report === false) ? { ok: false } : await saveReport(c, reason);
+    try {
+      if (window.SCA_SOLVER && window.SCA_SOLVER.stop) window.SCA_SOLVER.stop('кампания остановлена');
+    } catch (e) {}
+    paintStatus(c, 'остановлено: ' + reason + (dl && dl.ok ? ' (лог скачан)' : ''));
+  }
+
+  // ----------------------------------------------------------------- курс
+
+  async function decideCourse(c) {
+    const course = currentCourse(c);
+    if (!course) return finishCampaign(c, 'очередь пуста');
+
+    // страница могла ещё не отрисоваться — не делаем выводов по пустому парсингу
+    let levels = api.parseSyllabus();
+    for (let i = 0; i < 12 && (!levels || !levels.length); i++) {
+      await sleep(300);
+      levels = api.parseSyllabus();
+    }
+    if (!levels || !levels.length) {
+      return stopCampaign('не нашёл программу курса на странице ' + location.pathname, { report: true });
+    }
+    logAction(c, 'курс ' + course.courseId + ': уровней ' + levels.length);
+
+    if (c.cursor.levelIdx >= knowLevelsCount(c, levels)) {
+      return nextCourse(c);
+    }
+    const level = levels[c.cursor.levelIdx];
+    if (!level) return nextCourse(c);
+
+    const lessons = (level.lessons || []).filter((l) => !l.isControl);
+    const controls = (level.lessons || []).filter((l) => l.isControl);
+
+    for (const lesson of lessons) {
+      const key = courseKey(course.courseId, lesson.taskId);
+      if (c.state.doneLessons[key]) continue;
+
+      // если объём темы известен и все пазлы уже с 3 звёздами — урок закрыт
+      const ids = puzzleIdsOf(c, lesson.taskId);
+      if (ids.length) {
+        const perfect = await countPerfect(lesson.taskId, ids);
+        if (perfect >= ids.length) {
+          c.state.doneLessons[key] = true;
+          c.stats.lessonsDone = (c.stats.lessonsDone || 0) + 1;
+          logAction(c, 'урок ' + lesson.num + ' уже закрыт (все 3★)');
+          continue;
+        }
+      }
+      logAction(c, 'открываю урок ' + (lesson.num || lesson.taskId) + ' «' + lesson.title + '»');
+      await save(c);
+      await sleep(pageDelayForTempo(c.options.tempo));
+      return go(lesson.url);
+    }
+
+    // уроки уровня закрыты — контрольная (если включена)
+    if (c.options.solveControls && controls.length) {
+      const cl = controls[0];
+      if (!c.state.controls[cl.taskId]) {
+        logAction(c, 'контрольная уровня ' + (c.cursor.levelIdx + 1));
+        await save(c);
+        await sleep(pageDelayForTempo(c.options.tempo));
+        return go(cl.url);
+      }
+    }
+
+    // следующий уровень
+    c.cursor.levelIdx++;
+    logAction(c, 'уровень ' + c.cursor.levelIdx + ' закрыт, перехожу к следующему');
+    await save(c);
+    if (c.cursor.levelIdx >= knowLevelsCount(c, levels)) {
+      return nextCourse(c);
+    }
+    return decideCourse(c);
+  }
+
+  function knowLevelsCount(c, levels) {
+    const want = c.options.levelsMode === 'all' ? levels.length : (c.options.levelsCount || 1);
+    return Math.min(want, levels.length);
+  }
+
+  async function nextCourse(c) {
+    c.stats.coursesDone = (c.stats.coursesDone || 0) + 1;
+    logAction(c, 'курс ' + currentCourse(c).title + ' пройден');
+    c.cursor = { courseIdx: c.cursor.courseIdx + 1, levelIdx: 0, lessonIdx: 0, phase: 'course' };
+    await save(c);
+    if (c.cursor.courseIdx >= c.queue.length) return finishCampaign(c, 'все курсы пройдены');
+    const next = currentCourse(c);
+    await sleep(pageDelayForTempo(c.options.tempo));
+    return go('/course/' + next.courseId);
+  }
+
+  async function finishCampaign(c, reason) {
+    ensureState(c);
+    c.active = false;
+    c.finishedAt = nowTick();
+    c.stopReason = reason;
+    logAction(c, 'ГОТОВО: ' + reason);
+    await save(c);
+    paintStatus(c, 'кампания завершена: ' + reason);
+  }
+
+  // ------------------------------------------------------------------ урок
+
+  async function decideTask(c) {
+    const { courseId, taskId } = api.idsFromUrl();
+    if (!courseId || !taskId) return;
+    const puzzles = api.parsePuzzles();
+    logAction(c, 'урок ' + taskId + ': пазлов на странице ' + puzzles.length);
+
+    for (const p of puzzles) {
+      if (!(await isPuzzlePerfect(taskId, p.puzzleId))) {
+        await save(c);
+        await sleep(pageDelayForTempo(c.options.tempo));
+        return go(p.url);
+      }
+    }
+    // все видимые решены — идём за полным списком на первый пазл (там #task_row)
+    if (puzzles.length) {
+      await save(c);
+      await sleep(pageDelayForTempo(c.options.tempo));
+      return go(puzzles[0].url);
+    }
+    return backToCourse(c, courseId);
+  }
+
+  async function backToCourse(c, courseId) {
+    const id = courseId || (currentCourse(c) && currentCourse(c).courseId);
+    if (!id) return finishCampaign(c, 'не знаю, куда возвращаться');
+    await save(c);
+    await sleep(pageDelayForTempo(c.options.tempo));
+    return go('/course/' + id);
+  }
+
+  // ------------------------------------------------------------------ пазл
+
+  // вызывается солвером после решения пазла (в т.ч. при перерешивании)
+  async function onPuzzleSolved(info) {
+    const c = await api.getCampaign();
+    if (!c || !c.active) return { ok: false, reason: 'campaign-inactive' };
+    ensureState(c);
+
+    const taskId = String(info.taskId || '');
+    const puzzleId = String(info.puzzleId || '');
+    const stars = Math.max(0, Math.min(3, (info.stars | 0) || 0));
+    const replay = !!info.replay;
+
+    // при возобновлении (replay) статистику не удваиваем
+    if (!replay) {
+      c.stats.puzzlesSolved = (c.stats.puzzlesSolved || 0) + 1;
+      c.state.perLesson[taskId] = (c.state.perLesson[taskId] | 0) + 1;
+      logAction(c, 'решён пазл ' + puzzleId + ' (' + stars + '★)');
+    }
+
+    // ограничитель (тесты/лимит пользователя)
+    const limit = c.options.maxPuzzlesPerLesson | 0;
+    if (!replay && limit > 0 && (c.state.perLesson[taskId] | 0) >= limit) {
+      logAction(c, 'лимит пазлов на урок (' + limit + ') достигнут — закрываю урок');
+      const courseId = (currentCourse(c) || {}).courseId;
+      c.state.doneLessons[courseKey(courseId, taskId)] = true;
+      await save(c);
+      return backToCourse(c, courseId);
+    }
+
+    // дальше по теме: полный список берём из #task_row
+    const nav = api.parseTaskNav();
+    if (!nav || !nav.length) {
+      await save(c);
+      return backToCourse(c);
+    }
+    c.state.totals[taskId] = nav.length;
+    c.state.ids[taskId] = nav.map((p) => String(p.puzzleId));
+
+    for (const p of nav) {
+      if (!(await isPuzzlePerfect(taskId, p.puzzleId))) {
+        await save(c);
+        await sleep(pageDelayForTempo(c.options.tempo));
+        return go(p.url);
+      }
+    }
+
+    // тема закрыта
+    const courseId = (currentCourse(c) || {}).courseId;
+    c.state.doneLessons[courseKey(courseId, taskId)] = true;
+    c.stats.lessonsDone = (c.stats.lessonsDone || 0) + 1;
+    logAction(c, 'тема ' + taskId + ' закрыта (' + nav.length + ' пазлов)');
+    await save(c);
+    return backToCourse(c, courseId);
+  }
+
+  // ------------------------------------------------------------- контрольная
+
+  async function onControlFinished(info) {
+    const c = await api.getCampaign();
+    if (!c || !c.active) return { ok: false };
+    ensureState(c);
+    const { taskId } = api.idsFromUrl();
+    const passed = !!(info && info.passed);
+    c.state.controls[taskId] = passed ? 'pass' : 'fail';
+    logAction(c, 'контрольная ' + taskId + ': ' + (passed ? 'пройдена' : 'провалена'));
+
+    if (!passed && c.options.stopOnControlFail !== false) {
+      return stopCampaign('контрольная провалена: ' + taskId);
+    }
+    await save(c);
+    return backToCourse(c);
+  }
+
+  // ---------------------------------------------------------------- решатель
+
+  async function startSolverIfNeeded() {
+    for (let i = 0; i < 40; i++) {
+      if (window.SCA_SOLVER && typeof window.SCA_SOLVER.start === 'function') break;
+      await sleep(100);
+    }
+    if (!window.SCA_SOLVER) return false;
+    const kind = pageKind();
+    try {
+      if (kind === 'puzzle') { window.SCA_SOLVER.start(); return true; }
+      if (kind === 'control') { window.SCA_SOLVER.startExam(); return true; }
+    } catch (e) {}
+    return false;
+  }
+
+  // ------------------------------------------------------------------ выбор
+
+  let deciding = false;
+
+  async function decide() {
+    if (deciding) return;
+    deciding = true;
+    try {
+      await decideInner();
+    } finally {
+      deciding = false;
+    }
+  }
+
+  async function decideInner() {
+    const c = await api.getCampaign();
+    if (!c || !c.active) return;
+    ensureState(c);
+
+    const kind = pageKind();
+    if (kind === 'tactic') return; // ждём выбора пользователя
+
+    try {
+      if (kind === 'course') return await decideCourse(c);
+      if (kind === 'task') return await decideTask(c);
+      if (kind === 'puzzle') {
+        const { taskId, puzzleId } = api.idsFromUrl();
+        if (taskId && puzzleId && (await isPuzzlePerfect(taskId, puzzleId))) {
+          // этот пазл уже закрыт — идём дальше по теме
+          return await onPuzzleSolved({ taskId, puzzleId, stars: 3, replay: true });
+        }
+        return await startSolverIfNeeded();
+      }
+      if (kind === 'control') {
+        const { taskId } = api.idsFromUrl();
+        if (c.state.controls[taskId] === 'pass') return backToCourse(c);
+        return await startSolverIfNeeded();
+      }
+    } catch (e) {
+      c.stats.errors = (c.stats.errors | 0) + 1;
+      logAction(c, 'сбой шага: ' + ((e && e.message) || e));
+      await save(c);
+      if (c.stats.errors >= 3) return stopCampaign('три сбоя подряд: ' + ((e && e.message) || e));
+    }
+  }
+
+  // -------------------------------------------------------------- плашка UI
+
+  function paintStatus(c, text) {
+    let host = document.getElementById('sca-campaign-status');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'sca-campaign-status';
+      host.style.cssText = 'position:fixed;z-index:2147483000;left:0;bottom:0;width:0;height:0';
+      document.documentElement.appendChild(host);
+      host.attachShadow({ mode: 'open' }).innerHTML =
+        '<style>:host{all:initial}*{font-family:-apple-system,"Segoe UI",Roboto,Arial,sans-serif}' +
+        '.b{position:fixed;left:16px;bottom:16px;max-width:420px;background:#1c2128;color:#e6edf3;' +
+        'border:1px solid #30363d;border-radius:10px;padding:8px 12px;font-size:12px;' +
+        'box-shadow:0 6px 18px rgba(0,0,0,.4)}.t{color:#8b949e;margin-right:8px}' +
+        'button{border:0;border-radius:7px;background:#8b2c24;color:#fff;padding:5px 10px;' +
+        'font-weight:700;cursor:pointer;font-size:11.5px}</style>' +
+        '<div class="b"><span class="s"></span> <button class="stop">■ Стоп</button></div>';
+      host.shadowRoot.querySelector('.stop').onclick = function () {
+        stopCampaign('остановлено пользователем');
+      };
+    }
+    const s = host.shadowRoot.querySelector('.s');
+    if (s) s.textContent = text;
+  }
+
+  async function paintCampaign() {
+    const c = await api.getCampaign();
+    if (!c) return;
+    if (!c.active && c.finishedAt) { paintStatus(c, 'кампания завершена: ' + (c.stopReason || '')); return; }
+    if (!c.active) return;
+    ensureState(c);
+    const course = currentCourse(c);
+    const parts = [];
+    if (course) parts.push('курс ' + (c.cursor.courseIdx + 1) + '/' + c.queue.length + ': ' + course.title);
+    parts.push('уровень ' + (c.cursor.levelIdx + 1) + '/' + (c.options.levelsMode === 'all' ? '?' : c.options.levelsCount));
+    parts.push('решено ' + (c.stats.puzzlesSolved | 0));
+    if (c.stats.errors) parts.push('сбоев ' + c.stats.errors);
+    paintStatus(c, '▶ ' + parts.join(' · '));
+  }
+
+  // подмешиваем движок в публичное API (мост читает api[op])
+  api.decide = decide;
+  api.stopCampaign = stopCampaign;
+  api.onPuzzleSolved = onPuzzleSolved;
+  api.onControlFinished = onControlFinished;
+  api.getLastReport = function () { return storageGet('sca:lastReport'); };
+  api.moveDelayForTempo = moveDelayForTempo;
+  api.paintCampaign = paintCampaign;
+
+  // ---------------------------------------------------------------- boot
 
   async function boot() {
     const kind = pageKind();
     if (kind === 'tactic') {
       const courses = parseCourseList();
       if (courses.length) mountLauncher(courses);
+      return;
     }
+    const c = await api.getCampaign();
+    if (!c || !c.active) {
+      // кампании нет — показываем плашку только если есть отчёт о завершении
+      if (c && c.finishedAt) paintStatus(c, 'кампания завершена: ' + (c.stopReason || ''));
+      return;
+    }
+    paintCampaign();
+    await decide();
   }
 
   if (document.readyState === 'loading') {
