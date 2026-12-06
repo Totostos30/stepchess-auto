@@ -20,7 +20,7 @@
     },
     {
       "matches": ["*://stepchess.ru/*"],
-      "js": ["content/ui.js", "content/content.js"],
+      "js": ["content/ui.js", "content/campaign.js", "content/content.js"],
       "world": "ISOLATED",
       "run_at": "document_idle",
       "all_frames": false
