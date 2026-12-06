@@ -14,7 +14,8 @@
   :host { all: initial; }
   * { box-sizing: border-box; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
   .panel {
-    position: fixed; right: 18px; bottom: 18px; width: 324px;
+    position: fixed; right: 18px; top: 16px; width: 324px;
+    max-height: calc(100vh - 32px); display: flex; flex-direction: column;
     background: #1c2128; color: #e6edf3; border: 1px solid #30363d;
     border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.45);
     z-index: 2147483000; overflow: hidden; user-select: none;
@@ -49,7 +50,7 @@
   }
   .icon-btn:hover { background: #30363d; color: #e6edf3; }
 
-  .body { padding: 10px; }
+  .body { padding: 10px; overflow: auto; }
   .top { display: flex; gap: 10px; align-items: flex-start; }
 
   .board {
@@ -127,6 +128,26 @@
     background: #21262d; color: #8b949e; font-weight: 700; font-size: 11.5px;
     text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
+  /* --- блок кампании (прохождение курсов) --- */
+  .camp { border-bottom: 1px solid #30363d; background: #191f26; }
+  .camp-h { display: flex; align-items: center; gap: 6px; padding: 7px 10px; font-weight: 700; font-size: 12px; }
+  .camp-h .m { margin-left: auto; color: #8b949e; font-weight: 600; font-size: 11px; }
+  .camp-body { padding: 8px 10px 10px; }
+  .camp-bar { position: relative; height: 10px; background: #21262d; border-radius: 6px; overflow: hidden; }
+  .camp-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: #238636; transition: width .25s; }
+  .camp-fill.warn { background: #d29922; }
+  .camp-bartext { color: #8b949e; font-size: 11px; margin-top: 4px; }
+  .camp-list { max-height: 150px; overflow: auto; border: 1px solid #30363d; border-radius: 7px; padding: 5px; }
+  .camp-list label { display: flex; gap: 6px; align-items: center; padding: 2px 3px; border-radius: 5px; cursor: pointer; font-size: 11.5px; }
+  .camp-list label:hover { background: #21262d; }
+  .camp-opts { display: flex; flex-direction: column; gap: 5px; margin-top: 7px; }
+  .camp-opts label { display: flex; gap: 6px; align-items: center; color: #c9d1d9; font-size: 11.5px; }
+  .camp-opts input[type=number] { width: 46px; background: #21262d; color: #e6edf3;
+    border: 1px solid #30363d; border-radius: 5px; padding: 2px 4px; font-size: 11.5px; }
+  .camp-opts select { background: #21262d; color: #e6edf3; border: 1px solid #30363d;
+    border-radius: 5px; padding: 2px 4px; font-size: 11.5px; }
+  button.camp-start { width: 100%; margin-top: 7px; }
+  button.camp-stop { width: 100%; }
   .banner.solved { background: #1a7f37; color: #fff; }
   .banner.site { background: #1f3a5f; color: #cfe8ff; }
   `;
@@ -154,7 +175,34 @@
         <button class="icon-btn" data-act="collapse" title="Свернуть">–</button>
         <button class="icon-btn" data-act="close" title="Скрыть панель">×</button>
       </div>
-      <div class="body">
+      <div class="camp" data-camp hidden>
+        <div class="camp-h"><span data-camp-title>Прохождение курсов</span><span class="m" data-camp-meta></span></div>
+        <div class="camp-body">
+          <div data-camp-barwrap hidden>
+            <div class="camp-bar"><div class="camp-fill" data-camp-fill></div></div>
+            <div class="camp-bartext" data-camp-bartext></div>
+          </div>
+          <div data-camp-launcher hidden>
+            <div class="camp-list" data-camp-list></div>
+            <div class="camp-opts">
+              <label>Уровней: первые <input type="number" min="1" max="20" value="1" data-camp-levels></label>
+              <label><input type="checkbox" data-camp-controls> контрольные после уровня</label>
+              <label>Темп
+                <select data-camp-tempo>
+                  <option value="fast">быстро</option>
+                  <option value="normal">обычно</option>
+                  <option value="human" selected>человек</option>
+                </select>
+              </label>
+              <label><input type="checkbox" data-camp-resolve checked> перерешивать, если не 3 звезды</label>
+            </div>
+            <button class="b primary camp-start" data-act="camp-start" data-camp-start>▶ Запустить прохождение</button>
+          </div>
+          <div data-camp-running hidden>
+            <button class="b danger camp-stop" data-act="camp-stop" data-camp-stop>■ Стоп кампании</button>
+          </div>
+        </div>
+      </div>      <div class="body">
         <div class="top">
           <div class="board"></div>
           <div class="meta">
@@ -288,6 +336,8 @@
       else if (act === 'analyze') handlers.onAnalyze && handlers.onAnalyze();
       else if (act === 'next') handlers.onNext && handlers.onNext();
       else if (act === 'start-exam') handlers.onStartExam && handlers.onStartExam();
+      else if (act === 'camp-start') handlers.onCampaignStart && handlers.onCampaignStart(readCampOptions());
+      else if (act === 'camp-stop') handlers.onCampaignStop && handlers.onCampaignStop();
     });
 
     // ---- перетаскивание ----
@@ -433,6 +483,65 @@
         keepInView();
       },
 
+      // ---------------------------------------------------- кампания (курсы)
+      setCampaign(view) {
+        const camp = $('.camp');
+        if (!camp) return;
+        if (!view) {
+          camp.hidden = true;
+          return;
+        }
+        camp.hidden = false;
+
+        $('[data-camp-title]').textContent = view.title || 'Прохождение курсов';
+        $('[data-camp-meta]').textContent = view.meta || '';
+
+        const barwrap = $('[data-camp-barwrap]');
+        const launcher = $('[data-camp-launcher]');
+        const running = $('[data-camp-running]');
+
+        if (view.mode === 'launcher') {
+          barwrap.hidden = true;
+          running.hidden = true;
+          launcher.hidden = false;
+
+          const list = $('[data-camp-list]');
+          list.innerHTML = '';
+          const selected = view.selected || [];
+          for (const c of view.courses || []) {
+            const label = document.createElement('label');
+            label.innerHTML = '<input type="checkbox"><span></span>';
+            const cb = label.querySelector('input');
+            cb.setAttribute('data-camp-course', c.id);
+            cb.checked = selected.indexOf(c.id) !== -1;
+            label.querySelector('span').textContent = c.title;
+            list.appendChild(label);
+          }
+          const o = view.options || {};
+          $('[data-camp-levels]').value = o.levelsCount || 1;
+          $('[data-camp-controls]').checked = !!o.solveControls;
+          $('[data-camp-tempo]').value = o.tempo || 'human';
+          $('[data-camp-resolve]').checked = o.resolveNotPerfect !== false;
+          $('[data-camp-start]').disabled = !(view.courses && view.courses.length);
+          return;
+        }
+
+        // режим прогресса
+        launcher.hidden = true;
+        running.hidden = view.canStop === false;
+        barwrap.hidden = view.percent == null;
+        if (view.percent != null) {
+          const fill = $('[data-camp-fill]');
+          const p = Math.max(0, Math.min(100, Math.round(view.percent)));
+          fill.style.width = p + '%';
+          fill.classList.toggle('warn', p < 100 && view.paused === true);
+          $('[data-camp-bartext]').textContent = view.barText || (p + '%');
+        }
+      },
+
+      readCampaignOptions() {
+        return readCampOptions();
+      },
       log(msg) {
         const box = $('.log');
         const line = document.createElement('div');
@@ -441,6 +550,20 @@
         while (box.children.length > 4) box.removeChild(box.lastChild);
       },
     };
+
+    function readCampOptions() {
+      const picked = [];
+      for (const cb of panel.querySelectorAll('[data-camp-course]')) {
+        if (cb.checked) picked.push(cb.getAttribute('data-camp-course'));
+      }
+      return {
+        courses: picked,
+        levelsCount: Math.max(1, parseInt($('[data-camp-levels]').value, 10) || 1),
+        solveControls: $('[data-camp-controls]').checked,
+        tempo: $('[data-camp-tempo]').value,
+        resolveNotPerfect: $('[data-camp-resolve]').checked,
+      };
+    }
 
     handlers.__api = api;
     return api;

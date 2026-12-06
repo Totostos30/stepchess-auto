@@ -1,4 +1,4 @@
-// UI-тест окна запуска: галочки курсов, «первые N уровней», темп, кнопка «Старт».
+// UI-тест единой панели: блок кампании внутри панели решателя + прогресс-бар.
 // Запуск: node test/e2e-campaign-ui.mjs
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -88,72 +88,96 @@ try {
     }
   };
 
-  // ждём окно
-  let hasWindow = false;
-  for (let i = 0; i < 50; i++) {
-    hasWindow = await ev(`(function(){
-      const h=document.getElementById('sca-campaign');
-      return !!(h && h.shadowRoot && h.shadowRoot.querySelector('[data-start]'));
-    })()`);
-    if (hasWindow) break;
-    await sleep(400);
-  }
-  check('окно запуска отрисовано', hasWindow);
-
-  const boxes = await ev(`(function(){
-    const s=document.getElementById('sca-campaign').shadowRoot;
-    return [...s.querySelectorAll('[data-list] input[type=checkbox]')].map(i=>({v:i.value, checked:i.checked}));
-  })()`);
-  check('в окне 21 курс, все сняты по умолчанию', Array.isArray(boxes) && boxes.length === 21 && boxes.every((b) => !b.checked),
-    'курсов: ' + (boxes ? boxes.length : 0));
-
-  // отмечаем курс 90, ставим уровни = 2, темп = normal
-  const picked = await ev(`(function(){
-    const s=document.getElementById('sca-campaign').shadowRoot;
-    const boxes=[...s.querySelectorAll('[data-list] input[type=checkbox]')];
-    const c90=boxes.find(b=>b.value==='90');
-    if(!c90) return {ok:false};
-    c90.checked = true;
-    c90.dispatchEvent(new Event('change', {bubbles:true}));
-    s.querySelector('[data-levels]').value = '2';
-    s.querySelector('[data-tempo]').value = 'normal';
-    s.querySelector('[data-controls]').checked = false;
-    return {ok:true, checked: c90.checked};
-  })()`);
-  check('курс 90 отмечен', !!(picked && picked.ok && picked.checked), JSON.stringify(picked));
-
-  await ev(`document.getElementById('sca-campaign').shadowRoot.querySelector('[data-start]').click()`);
-  await sleep(2500);
-
-  const saved = await ev(campCall('getCampaign')).catch(() => null);
-  const camp = saved && saved.ok ? saved.data : null;
-  check('кампания сохранена из окна', !!camp && !!camp.active && Array.isArray(camp.queue) && camp.queue.length === 1,
-    camp ? JSON.stringify({ queue: camp.queue, options: camp.options }) : 'нет');
-  check('опции из окна: 2 уровня, normal, без контрольных',
-    !!camp && camp.options.levelsCount === 2 && camp.options.tempo === 'normal' && camp.options.solveControls === false,
-    camp ? JSON.stringify(camp.options) : '');
-  check('уровень сохранения — курс 90', !!camp && camp.queue[0].courseId === '90', camp ? camp.queue[0].courseId : '');
-
-  // должна быть переадресация на курс
-  let pathNow = '';
-  for (let i = 0; i < 20; i++) {
-    await sleep(400);
-    pathNow = await ev(`location.pathname`);
-    if (/^\/course\/90/.test(pathNow)) break;
-  }
-  check('открылся первый курс', /^\/course\/90/.test(pathNow), pathNow);
-
-  // плашка кампании на странице курса
-  const chip = await ev(`(function(){
-    const h=document.getElementById('sca-campaign-status');
+  const store = `(function(){
+    const h=document.getElementById('sca-host');
     if(!h||!h.shadowRoot) return null;
-    return h.shadowRoot.querySelector('.s') ? h.shadowRoot.querySelector('.s').textContent : null;
+    return h.shadowRoot;
+  })()`;
+
+  // ждём единую панель с блоком кампании
+  let ready = null;
+  for (let i = 0; i < 60; i++) {
+    ready = await ev(`(function(){
+      const s=(${store});
+      if(!s) return null;
+      const camp=s.querySelector('.camp');
+      return {hasPanel: !!s.querySelector('.panel'), campVisible: !!(camp && !camp.hidden),
+              launcher: !!s.querySelector('[data-camp-launcher]') && !s.querySelector('[data-camp-launcher]').hidden,
+              courses: s.querySelectorAll('[data-camp-course]').length,
+              start: !!s.querySelector('[data-camp-start]'),
+              oldWindow: !!document.getElementById('sca-campaign'),
+              oldChip: !!document.getElementById('sca-campaign-status')};
+    })()`);
+    if (ready && ready.campVisible && ready.courses > 0) break;
+    await sleep(500);
+  }
+  check('одна панель с блоком кампании', !!ready && ready.hasPanel && ready.campVisible, JSON.stringify(ready));
+  check('список курсов внутри панели', !!ready && ready.courses === 21, 'курсов: ' + (ready ? ready.courses : 0));
+  check('нет дублирующих окон/плашек', !!ready && ready.oldWindow === false && ready.oldChip === false,
+    JSON.stringify({ oldWindow: ready && ready.oldWindow, oldChip: ready && ready.oldChip }));
+
+  // скриншот режима «запуск» (до старта)
+  {
+    const sh = await cdp.send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(ROOT, 'test', 'screenshot-panel-launcher.png'), Buffer.from(sh.data, 'base64'));
+    console.log('screenshot: test/screenshot-panel-launcher.png');
+  }
+  // отмечаем курс 90, ставим 2 уровня и темп normal, жмём старт
+  const picked = await ev(`(function(){
+    const s=(${store});
+    const cb=[...s.querySelectorAll('[data-camp-course]')].find(b=>b.getAttribute('data-camp-course')==='90');
+    if(!cb) return {ok:false};
+    cb.checked = true;
+    s.querySelector('[data-camp-levels]').value = '2';
+    s.querySelector('[data-camp-tempo]').value = 'normal';
+    s.querySelector('[data-camp-controls]').checked = false;
+    s.querySelector('[data-camp-start]').click();
+    return {ok:true};
   })()`);
-  check('плашка кампании на странице', !!chip && /курс/.test(chip), String(chip));
+  check('старт из панели нажат', !!(picked && picked.ok), JSON.stringify(picked));
 
-  // гасим кампанию, чтобы не осталась активной
+  // кампания сохранена и пошла навигация
+  let camp = null;
+  for (let i = 0; i < 30; i++) {
+    await sleep(400);
+    const r = await ev(campCall('getCampaign')).catch(() => null);
+    camp = r && r.ok ? r.data : null;
+    if (camp && camp.active) break;
+  }
+  check('кампания сохранена из панели', !!camp && camp.active && camp.queue.length === 1 && camp.queue[0].courseId === '90',
+    camp ? JSON.stringify({ queue: camp.queue, options: camp.options }) : 'нет');
+  check('опции из панели', !!camp && camp.options.levelsCount === 2 && camp.options.tempo === 'normal',
+    camp ? JSON.stringify(camp.options) : '');
+
+  // прогресс-бар в панели на странице курса/пазла
+  let bar = null;
+  for (let i = 0; i < 40; i++) {
+    await sleep(500);
+    bar = await ev(`(function(){
+      const s=(${store});
+      if(!s) return null;
+      const wrap=s.querySelector('[data-camp-barwrap]');
+      const fill=s.querySelector('[data-camp-fill]');
+      const meta=s.querySelector('[data-camp-meta]');
+      const text=s.querySelector('[data-camp-bartext]');
+      return {path: location.pathname,
+              barVisible: !!(wrap && !wrap.hidden),
+              width: fill ? fill.style.width : null,
+              meta: meta ? meta.textContent : null,
+              text: text ? text.textContent : null,
+              stop: !!s.querySelector('[data-camp-stop]') && !s.querySelector('[data-camp-running]').hidden};
+    })()`);
+    if (bar && bar.barVisible && /\/course\/90/.test(bar.path)) break;
+  }
+  check('прогресс-бар отображается', !!bar && bar.barVisible, JSON.stringify(bar));
+  check('в шапке кампании есть счётчики', !!bar && /курс|1\//.test(String(bar.meta)), bar ? String(bar.meta) : '');
+  check('кнопка «Стоп кампании» в панели', !!bar && bar.stop === true, JSON.stringify(bar && { stop: bar.stop }));
+
+  const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+  fs.writeFileSync(path.join(ROOT, 'test', 'screenshot-panel-campaign.png'), Buffer.from(shot.data, 'base64'));
+  console.log('screenshot: test/screenshot-panel-campaign.png');
+
   await ev(campCall('stopCampaign', ['UI-тест завершён'])).catch(() => null);
-
   cdp.close(); browser.close();
 } catch (e) {
   console.error('TEST ERROR:', e.message);

@@ -203,6 +203,18 @@
   // Панель
   // =========================================================================
 
+  let pendingCampaignView = null;
+
+  window.SCA_UI = {
+    setCampaign: function (view) {
+      pendingCampaignView = view;
+      if (panel && panel.setCampaign) panel.setCampaign(view);
+    },
+    getCampaignOptions: function () {
+      return panel && panel.readCampaignOptions ? panel.readCampaignOptions() : null;
+    },
+  };
+
   function mountPanel() {
     if (panel || !window.SCAPanel) return;
     panel = window.SCAPanel.create({
@@ -227,12 +239,22 @@
       onStartExam: () => {
         startExamAndSolve();
       },
+      onCampaignStart: (opts) => {
+        const c = window.__SCA_CAMPAIGN__;
+        if (c && c.startFromUI) c.startFromUI(opts);
+        else log('модуль кампании не загружен');
+      },
+      onCampaignStop: () => {
+        const c = window.__SCA_CAMPAIGN__;
+        if (c && c.stopCampaign) c.stopCampaign('остановлено пользователем');
+      },
       onClose: () => {
         panel = null;
       },
     });
     panel.setStatus('ожидание', '');
     panel.setRunning(false);
+    if (pendingCampaignView) panel.setCampaign(pendingCampaignView);
   }
 
   function log(msg) {

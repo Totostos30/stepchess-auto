@@ -404,118 +404,7 @@
 
   // -------------------------------------------------------- лаунчер на /tactic
 
-  function mountLauncher(courses) {
-    const host = document.createElement('div');
-    host.id = 'sca-campaign';
-    host.style.cssText = 'position:fixed;z-index:2147483000;right:0;bottom:0;width:0;height:0';
-    document.documentElement.appendChild(host);
-    const root = host.attachShadow({ mode: 'open' });
 
-    const style = document.createElement('style');
-    style.textContent = `
-      :host { all: initial; }
-      * { box-sizing: border-box; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
-      .w { position: fixed; right: 18px; bottom: 18px; width: 460px; background:#1c2128; color:#e6edf3;
-           border:1px solid #30363d; border-radius:12px; box-shadow:0 10px 30px rgba(0,0,0,.45);
-           font-size:12px; line-height:1.35; overflow:hidden; }
-      .h { display:flex; align-items:center; gap:8px; padding:9px 11px; background:#222a33;
-           border-bottom:1px solid #30363d; font-weight:700; }
-      .h .x { margin-left:auto; cursor:pointer; color:#8b949e; }
-      .b { padding:10px; }
-      .list { max-height: 240px; overflow:auto; border:1px solid #30363d; border-radius:8px; padding:6px }
-      label.c { display:flex; gap:7px; align-items:center; padding:3px 4px; border-radius:6px; cursor:pointer }
-      label.c:hover { background:#21262d }
-      .row { display:flex; gap:10px; align-items:center; margin-top:8px; flex-wrap:wrap }
-      select, input[type=number] { background:#21262d; color:#e6edf3; border:1px solid #30363d;
-           border-radius:6px; padding:4px 6px; font-size:12px }
-      button { border:0; border-radius:8px; padding:9px 14px; font-weight:700; cursor:pointer;
-           background:#238636; color:#fff; font-size:12.5px }
-      button.g { background:#21262d; border:1px solid #30363d; color:#e6edf3; font-weight:600 }
-      .muted { color:#8b949e }
-      .st { margin-top:8px; color:#8b949e }
-    `;
-    root.appendChild(style);
-
-    const wrap = document.createElement('div');
-    wrap.className = 'w';
-    wrap.innerHTML = `
-      <div class="h">♟ Прохождение курсов <span class="muted" data-n></span><span class="x" data-x>×</span></div>
-      <div class="b">
-        <div class="list" data-list></div>
-        <div class="row">
-          <label>Уровней: первые <input type="number" min="1" max="20" value="1" data-levels></label>
-          <label class="c"><input type="checkbox" data-controls> контрольные после уровня</label>
-        </div>
-        <div class="row">
-          <label>Темп <select data-tempo>
-            <option value="fast">быстро</option>
-            <option value="normal">обычно</option>
-            <option value="human" selected>человек</option>
-          </select></label>
-          <label class="c"><input type="checkbox" checked data-resolve> перерешивать, если не 3 звезды</label>
-        </div>
-        <div class="row">
-          <button data-start>Старт</button>
-          <button class="g" data-close>Закрыть</button>
-          <span class="muted" data-hint></span>
-        </div>
-        <div class="st" data-status></div>
-      </div>`;
-    root.appendChild(wrap);
-
-    const $ = (s) => wrap.querySelector(s);
-    $('[data-n]').textContent = '(' + courses.length + ')';
-
-    const list = $('[data-list]');
-    for (const c of courses) {
-      const label = document.createElement('label');
-      label.className = 'c';
-      label.innerHTML = '<input type="checkbox" value="' + c.id + '"><span></span>';
-      label.querySelector('span').textContent = c.title;
-      list.appendChild(label);
-    }
-
-    $('[data-x]').onclick = close;
-    $('[data-close]').onclick = close;
-    $('[data-start]').onclick = async () => {
-      const picked = [...list.querySelectorAll('input[type=checkbox]')]
-        .filter((i) => i.checked)
-        .map((i) => ({ courseId: i.value, title: '' }));
-      if (!picked.length) {
-        $('[data-status]').textContent = 'Отметьте хотя бы один курс';
-        return;
-      }
-      const titles = {};
-      for (const c of courses) titles[c.id] = c.title;
-      for (const p of picked) p.title = titles[p.courseId] || p.courseId;
-
-      const campaign = {
-        v: 1,
-        active: true,
-        startedAt: Date.now(),
-        options: {
-          levelsMode: 'count',
-          levelsCount: Math.max(1, parseInt($('[data-levels]').value, 10) || 1),
-          solveControls: $('[data-controls]').checked,
-          resolveNotPerfect: $('[data-resolve]').checked,
-          tempo: $('[data-tempo]').value,
-        },
-        queue: picked,
-        cursor: { courseIdx: 0, levelIdx: 0, lessonIdx: 0, taskId: null, puzzleId: null, phase: 'course' },
-        stats: { coursesDone: 0, lessonsDone: 0, puzzlesSolved: 0, errors: 0 },
-        log: [],
-      };
-      await api.setCampaign(campaign);
-      $('[data-status]').textContent = 'Сохранено: ' + picked.length + ' курс(ов). Переход к первому…';
-      setTimeout(() => {
-        location.assign('/course/' + picked[0].courseId);
-      }, 400);
-    };
-
-    function close() {
-      host.remove();
-    }
-  }
 
   // ==========================================================================
   // M3–M5: движок кампании (навигация, прогресс, темп, отчёт при сбое)
@@ -669,7 +558,7 @@
     try {
       if (window.SCA_SOLVER && window.SCA_SOLVER.stop) window.SCA_SOLVER.stop('кампания остановлена');
     } catch (e) {}
-    paintStatus(c, 'остановлено: ' + reason + (dl && dl.ok ? ' (лог скачан)' : ''));
+    await paintCampaign();
   }
 
   // ----------------------------------------------------------------- курс
@@ -763,7 +652,7 @@
     c.stopReason = reason;
     logAction(c, 'ГОТОВО: ' + reason);
     await save(c);
-    paintStatus(c, 'кампания завершена: ' + reason);
+    await paintCampaign();
   }
 
   // ------------------------------------------------------------------ урок
@@ -816,6 +705,7 @@
       c.stats.puzzlesSolved = (c.stats.puzzlesSolved || 0) + 1;
       c.state.perLesson[taskId] = (c.state.perLesson[taskId] | 0) + 1;
       logAction(c, 'решён пазл ' + puzzleId + ' (' + stars + '★)');
+      await paintCampaign();
     }
 
     // ограничитель (тесты/лимит пользователя)
@@ -864,6 +754,7 @@
     const passed = !!(info && info.passed);
     c.state.controls[taskId] = passed ? 'pass' : 'fail';
     logAction(c, 'контрольная ' + taskId + ': ' + (passed ? 'пройдена' : 'провалена'));
+    await paintCampaign();
 
     if (!passed && c.options.stopOnControlFail !== false) {
       return stopCampaign('контрольная провалена: ' + taskId);
@@ -936,42 +827,141 @@
 
   // -------------------------------------------------------------- плашка UI
 
-  function paintStatus(c, text) {
-    let host = document.getElementById('sca-campaign-status');
-    if (!host) {
-      host = document.createElement('div');
-      host.id = 'sca-campaign-status';
-      host.style.cssText = 'position:fixed;z-index:2147483000;left:0;bottom:0;width:0;height:0';
-      document.documentElement.appendChild(host);
-      host.attachShadow({ mode: 'open' }).innerHTML =
-        '<style>:host{all:initial}*{font-family:-apple-system,"Segoe UI",Roboto,Arial,sans-serif}' +
-        '.b{position:fixed;left:16px;bottom:16px;max-width:420px;background:#1c2128;color:#e6edf3;' +
-        'border:1px solid #30363d;border-radius:10px;padding:8px 12px;font-size:12px;' +
-        'box-shadow:0 6px 18px rgba(0,0,0,.4)}.t{color:#8b949e;margin-right:8px}' +
-        'button{border:0;border-radius:7px;background:#8b2c24;color:#fff;padding:5px 10px;' +
-        'font-weight:700;cursor:pointer;font-size:11.5px}</style>' +
-        '<div class="b"><span class="s"></span> <button class="stop">■ Стоп</button></div>';
-      host.shadowRoot.querySelector('.stop').onclick = function () {
-        stopCampaign('остановлено пользователем');
-      };
-    }
-    const s = host.shadowRoot.querySelector('.s');
-    if (s) s.textContent = text;
+  // ------------------------------------------------------------ единая панель
+
+  // отдаём вид в панель решателя (SCA_UI монтируется content.js)
+  function uiSet(view) {
+    let tries = 0;
+    (function attempt() {
+      if (window.SCA_UI && window.SCA_UI.setCampaign) {
+        window.SCA_UI.setCampaign(view);
+        return;
+      }
+      if (tries++ < 40) setTimeout(attempt, 100);
+    })();
   }
 
+  function countPerfectSync(index, taskId) {
+    const rec = index[String(taskId)];
+    if (!rec) return 0;
+    let n = 0;
+    for (const p in rec) {
+      if ((rec[p].stars | 0) >= 3) n++;
+    }
+    return n;
+  }
+
+  // вид «прогресс кампании»: процент по текущей теме или по уровню + счётчики
   async function paintCampaign() {
     const c = await api.getCampaign();
-    if (!c) return;
-    if (!c.active && c.finishedAt) { paintStatus(c, 'кампания завершена: ' + (c.stopReason || '')); return; }
-    if (!c.active) return;
+    if (!c) { uiSet(null); return; }
     ensureState(c);
+
+    if (!c.active) {
+      uiSet({
+        mode: 'progress',
+        title: 'Кампания завершена',
+        meta: c.stats && c.stats.coursesDone ? 'курсов: ' + c.stats.coursesDone : '',
+        percent: 100,
+        barText: (c.stopReason || 'готово') + ' · решено ' + (c.stats.puzzlesSolved | 0),
+        canStop: false,
+      });
+      return;
+    }
+
+    const { courseId, taskId } = api.idsFromUrl();
+    const idx = await api.getIndex();
+    let percent = null;
+    let barText = 'идёт прохождение';
+
+    if (taskId) {
+      const nav = api.parseTaskNav();
+      const total = (c.state.totals[taskId] | 0) || (nav ? nav.length : 0) || (api.parsePuzzles() || []).length;
+      const solved = countPerfectSync(idx, taskId);
+      if (total) {
+        percent = (100 * solved) / total;
+        barText = 'тема: ' + solved + '/' + total + ' пазлов с 3★';
+      }
+    }
+    if (percent === null && courseId) {
+      const levels = api.parseSyllabus();
+      const lvl = levels[c.cursor.levelIdx];
+      if (lvl) {
+        const ls = (lvl.lessons || []).filter(function (l) { return !l.isControl; });
+        const done = ls.filter(function (l) {
+          return c.state.doneLessons[courseKey(courseId, l.taskId)];
+        }).length;
+        if (ls.length) {
+          percent = (100 * done) / ls.length;
+          barText = 'уровень ' + (c.cursor.levelIdx + 1) + ': уроки ' + done + '/' + ls.length;
+        }
+      }
+    }
+
     const course = currentCourse(c);
     const parts = [];
-    if (course) parts.push('курс ' + (c.cursor.courseIdx + 1) + '/' + c.queue.length + ': ' + course.title);
-    parts.push('уровень ' + (c.cursor.levelIdx + 1) + '/' + (c.options.levelsMode === 'all' ? '?' : c.options.levelsCount));
-    parts.push('решено ' + (c.stats.puzzlesSolved | 0));
+    if (course) parts.push((c.cursor.courseIdx + 1) + '/' + c.queue.length + ' · ' + course.title);
+    parts.push('ур. ' + (c.cursor.levelIdx + 1) + '/' + (c.options.levelsMode === 'all' ? '?' : c.options.levelsCount));
+    parts.push('3★: ' + countPerfectSync(idx, taskId || '') );
     if (c.stats.errors) parts.push('сбоев ' + c.stats.errors);
-    paintStatus(c, '▶ ' + parts.join(' · '));
+
+    uiSet({
+      mode: 'progress',
+      title: 'Кампания: прохождение курсов',
+      meta: parts.join(' · '),
+      percent: percent,
+      barText: barText,
+      canStop: true,
+    });
+  }
+
+  // вид «запуск» на /tactic
+  async function paintLauncher(courses) {
+    const c = await api.getCampaign();
+    const selected = c && c.queue ? c.queue.map(function (q) { return String(q.courseId); }) : [];
+    uiSet({
+      mode: 'launcher',
+      title: 'Прохождение курсов',
+      meta: courses.length + ' курсов',
+      courses: courses,
+      selected: selected,
+      options: (c && c.options) || { levelsCount: 1, tempo: 'human', solveControls: false, resolveNotPerfect: true },
+    });
+  }
+
+  // запуск из панели: opts = { courses:[id], levelsCount, solveControls, tempo, resolveNotPerfect }
+  async function startFromUI(opts) {
+    const courses = parseCourseList();
+    const byId = {};
+    for (const c of courses) byId[String(c.id)] = c.title;
+    const picked = ((opts && opts.courses) || []).map(function (id) {
+      return { courseId: String(id), title: byId[String(id)] || String(id) };
+    });
+    if (!picked.length) return { ok: false, error: 'не выбран ни один курс' };
+
+    const campaign = {
+      v: 1,
+      active: true,
+      startedAt: Date.now(),
+      options: {
+        levelsMode: 'count',
+        levelsCount: Math.max(1, (opts && opts.levelsCount) | 0 || 1),
+        solveControls: !!(opts && opts.solveControls),
+        resolveNotPerfect: !(opts && opts.resolveNotPerfect === false),
+        tempo: (opts && opts.tempo) || 'human',
+        maxPuzzlesPerLesson: 0,
+      },
+      queue: picked,
+      cursor: { courseIdx: 0, levelIdx: 0, lessonIdx: 0, phase: 'course' },
+      stats: { coursesDone: 0, lessonsDone: 0, puzzlesSolved: 0, errors: 0 },
+      state: { doneLessons: {}, totals: {}, ids: {}, controls: {}, perLesson: {} },
+      lastActions: [],
+      log: [],
+    };
+    await save(campaign);
+    await paintCampaign();
+    setTimeout(function () { go('/course/' + picked[0].courseId); }, 400);
+    return { ok: true };
   }
 
   // подмешиваем движок в публичное API (мост читает api[op])
@@ -982,6 +972,7 @@
   api.getLastReport = function () { return storageGet('sca:lastReport'); };
   api.moveDelayForTempo = moveDelayForTempo;
   api.paintCampaign = paintCampaign;
+  api.startFromUI = startFromUI;
 
   // ---------------------------------------------------------------- boot
 
@@ -989,16 +980,16 @@
     const kind = pageKind();
     if (kind === 'tactic') {
       const courses = parseCourseList();
-      if (courses.length) mountLauncher(courses);
+      if (courses.length) await paintLauncher(courses);
       return;
     }
     const c = await api.getCampaign();
-    if (!c || !c.active) {
-      // кампании нет — показываем плашку только если есть отчёт о завершении
-      if (c && c.finishedAt) paintStatus(c, 'кампания завершена: ' + (c.stopReason || ''));
+    if (!c) { uiSet(null); return; }
+    if (!c.active) {
+      if (c.finishedAt) await paintCampaign();
       return;
     }
-    paintCampaign();
+    await paintCampaign();
     await decide();
   }
 
